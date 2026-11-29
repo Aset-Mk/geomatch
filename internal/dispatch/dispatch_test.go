@@ -40,7 +40,7 @@ func start(t *testing.T, drivers int, cfg dispatch.Config) (pb.OrdersClient, *mi
 
 	lis := bufconn.Listen(1 << 20)
 	gs := grpc.NewServer()
-	pb.RegisterOrdersServer(gs, dispatch.New(idx, dispatch.NewStore(rc), cfg))
+	pb.RegisterOrdersServer(gs, dispatch.New(idx, dispatch.NewStore(rc), nil, cfg))
 	go func() { _ = gs.Serve(lis) }()
 	t.Cleanup(gs.Stop)
 

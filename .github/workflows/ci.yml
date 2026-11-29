@@ -8,6 +8,21 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: geomatch
+          POSTGRES_PASSWORD: geomatch
+          POSTGRES_DB: geomatch
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U geomatch"
+          --health-interval 2s
+          --health-retries 30
+    env:
+      POSTGRES_TEST_URL: postgres://geomatch:geomatch@localhost:5432/geomatch
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6

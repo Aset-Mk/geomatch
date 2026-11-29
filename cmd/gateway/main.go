@@ -82,7 +82,7 @@ func run(ctx context.Context, lis net.Listener, cfg gatewayConfig) error {
 	// clients wait until the topic exists
 	svc.Health.SetServingStatus("", healthpb.HealthCheckResponse_NOT_SERVING)
 	go func() {
-		if err := feed.EnsureTopic(ctx, cl, cfg.KafkaTopic, cfg.KafkaPartitions); err != nil {
+		if err := feed.EnsureTopic(ctx, cl, cfg.KafkaTopic, cfg.KafkaPartitions, feed.PositionsKeep); err != nil {
 			slog.Error("create topic", "err", err)
 			return
 		}

@@ -20,6 +20,9 @@ import (
 	pb "github.com/Aset-Mk/geomatch/internal/pb/matcherv1"
 )
 
+// PositionsKeep is how long the positions topic keeps records, older positions are of no use
+const PositionsKeep = time.Hour
+
 // Position is the record of a driver position, the key is the driver so that one driver stays in one partition and in order
 func Position(topic string, id index.DriverID, p geo.Point) (*kgo.Record, error) {
 	v, err := proto.Marshal(&pb.Point{Lat: p.Lat, Lon: p.Lon})
@@ -59,10 +62,9 @@ func key(id index.DriverID) []byte {
 }
 
 // EnsureTopic creates the topic unless it exists and retries until Kafka answers or ctx is done
-// Positions older than an hour are of no use, so the topic keeps an hour
-func EnsureTopic(ctx context.Context, cl *kgo.Client, topic string, partitions int32) error {
-	retention := strconv.FormatInt(time.Hour.Milliseconds(), 10)
-	segment := strconv.FormatInt((10 * time.Minute).Milliseconds(), 10)
+func EnsureTopic(ctx context.Context, cl *kgo.Client, topic string, partitions int32, keep time.Duration) error {
+	retention := strconv.FormatInt(keep.Milliseconds(), 10)
+	segment := strconv.FormatInt(min(keep/6, 24*time.Hour).Milliseconds(), 10)
 	adm := kadm.NewClient(cl)
 	for {
 		_, err := adm.CreateTopic(ctx, partitions, -1, map[string]*string{

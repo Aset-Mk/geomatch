@@ -21,6 +21,67 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+type OrderStatus int32
+
+const (
+	OrderStatus_ORDER_STATUS_UNSPECIFIED OrderStatus = 0
+	OrderStatus_ORDER_STATUS_CREATED     OrderStatus = 1
+	OrderStatus_ORDER_STATUS_ASSIGNED    OrderStatus = 2
+	OrderStatus_ORDER_STATUS_NO_DRIVER   OrderStatus = 3
+	OrderStatus_ORDER_STATUS_CANCELED    OrderStatus = 4
+	OrderStatus_ORDER_STATUS_FAILED      OrderStatus = 5
+	OrderStatus_ORDER_STATUS_COMPLETED   OrderStatus = 6
+)
+
+// Enum value maps for OrderStatus.
+var (
+	OrderStatus_name = map[int32]string{
+		0: "ORDER_STATUS_UNSPECIFIED",
+		1: "ORDER_STATUS_CREATED",
+		2: "ORDER_STATUS_ASSIGNED",
+		3: "ORDER_STATUS_NO_DRIVER",
+		4: "ORDER_STATUS_CANCELED",
+		5: "ORDER_STATUS_FAILED",
+		6: "ORDER_STATUS_COMPLETED",
+	}
+	OrderStatus_value = map[string]int32{
+		"ORDER_STATUS_UNSPECIFIED": 0,
+		"ORDER_STATUS_CREATED":     1,
+		"ORDER_STATUS_ASSIGNED":    2,
+		"ORDER_STATUS_NO_DRIVER":   3,
+		"ORDER_STATUS_CANCELED":    4,
+		"ORDER_STATUS_FAILED":      5,
+		"ORDER_STATUS_COMPLETED":   6,
+	}
+)
+
+func (x OrderStatus) Enum() *OrderStatus {
+	p := new(OrderStatus)
+	*p = x
+	return p
+}
+
+func (x OrderStatus) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (OrderStatus) Descriptor() protoreflect.EnumDescriptor {
+	return file_api_matcher_v1_matcher_proto_enumTypes[0].Descriptor()
+}
+
+func (OrderStatus) Type() protoreflect.EnumType {
+	return &file_api_matcher_v1_matcher_proto_enumTypes[0]
+}
+
+func (x OrderStatus) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use OrderStatus.Descriptor instead.
+func (OrderStatus) EnumDescriptor() ([]byte, []int) {
+	return file_api_matcher_v1_matcher_proto_rawDescGZIP(), []int{0}
+}
+
 type Point struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Lat           float64                `protobuf:"fixed64,1,opt,name=lat,proto3" json:"lat,omitempty"`
@@ -818,6 +879,85 @@ func (*CompleteOrderResponse) Descriptor() ([]byte, []int) {
 	return file_api_matcher_v1_matcher_proto_rawDescGZIP(), []int{16}
 }
 
+// OrderEvent is a change of order status in the order-events topic, keyed by the order
+type OrderEvent struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// the same event can come twice, the id tells a repeat from a new one
+	EventId uint64      `protobuf:"varint,1,opt,name=event_id,json=eventId,proto3" json:"event_id,omitempty"`
+	OrderId uint64      `protobuf:"varint,2,opt,name=order_id,json=orderId,proto3" json:"order_id,omitempty"`
+	Status  OrderStatus `protobuf:"varint,3,opt,name=status,proto3,enum=matcher.v1.OrderStatus" json:"status,omitempty"`
+	// set from ASSIGNED on
+	DriverId      uint64 `protobuf:"varint,4,opt,name=driver_id,json=driverId,proto3" json:"driver_id,omitempty"`
+	AtUnixMicro   int64  `protobuf:"varint,5,opt,name=at_unix_micro,json=atUnixMicro,proto3" json:"at_unix_micro,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *OrderEvent) Reset() {
+	*x = OrderEvent{}
+	mi := &file_api_matcher_v1_matcher_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OrderEvent) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OrderEvent) ProtoMessage() {}
+
+func (x *OrderEvent) ProtoReflect() protoreflect.Message {
+	mi := &file_api_matcher_v1_matcher_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use OrderEvent.ProtoReflect.Descriptor instead.
+func (*OrderEvent) Descriptor() ([]byte, []int) {
+	return file_api_matcher_v1_matcher_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *OrderEvent) GetEventId() uint64 {
+	if x != nil {
+		return x.EventId
+	}
+	return 0
+}
+
+func (x *OrderEvent) GetOrderId() uint64 {
+	if x != nil {
+		return x.OrderId
+	}
+	return 0
+}
+
+func (x *OrderEvent) GetStatus() OrderStatus {
+	if x != nil {
+		return x.Status
+	}
+	return OrderStatus_ORDER_STATUS_UNSPECIFIED
+}
+
+func (x *OrderEvent) GetDriverId() uint64 {
+	if x != nil {
+		return x.DriverId
+	}
+	return 0
+}
+
+func (x *OrderEvent) GetAtUnixMicro() int64 {
+	if x != nil {
+		return x.AtUnixMicro
+	}
+	return 0
+}
+
 var File_api_matcher_v1_matcher_proto protoreflect.FileDescriptor
 
 const file_api_matcher_v1_matcher_proto_rawDesc = "" +
@@ -864,7 +1004,22 @@ const file_api_matcher_v1_matcher_proto_rawDesc = "" +
 	"\x14CompleteOrderRequest\x12\x19\n" +
 	"\border_id\x18\x01 \x01(\x04R\aorderId\x12\x1b\n" +
 	"\tdriver_id\x18\x02 \x01(\x04R\bdriverId\"\x17\n" +
-	"\x15CompleteOrderResponse2\xf8\x01\n" +
+	"\x15CompleteOrderResponse\"\xb4\x01\n" +
+	"\n" +
+	"OrderEvent\x12\x19\n" +
+	"\bevent_id\x18\x01 \x01(\x04R\aeventId\x12\x19\n" +
+	"\border_id\x18\x02 \x01(\x04R\aorderId\x12/\n" +
+	"\x06status\x18\x03 \x01(\x0e2\x17.matcher.v1.OrderStatusR\x06status\x12\x1b\n" +
+	"\tdriver_id\x18\x04 \x01(\x04R\bdriverId\x12\"\n" +
+	"\rat_unix_micro\x18\x05 \x01(\x03R\vatUnixMicro*\xcc\x01\n" +
+	"\vOrderStatus\x12\x1c\n" +
+	"\x18ORDER_STATUS_UNSPECIFIED\x10\x00\x12\x18\n" +
+	"\x14ORDER_STATUS_CREATED\x10\x01\x12\x19\n" +
+	"\x15ORDER_STATUS_ASSIGNED\x10\x02\x12\x1a\n" +
+	"\x16ORDER_STATUS_NO_DRIVER\x10\x03\x12\x19\n" +
+	"\x15ORDER_STATUS_CANCELED\x10\x04\x12\x17\n" +
+	"\x13ORDER_STATUS_FAILED\x10\x05\x12\x1a\n" +
+	"\x16ORDER_STATUS_COMPLETED\x10\x062\xf8\x01\n" +
 	"\aMatcher\x12B\n" +
 	"\aNearest\x12\x1a.matcher.v1.NearestRequest\x1a\x1b.matcher.v1.NearestResponse\x12V\n" +
 	"\rUpdateDrivers\x12 .matcher.v1.UpdateDriversRequest\x1a!.matcher.v1.UpdateDriversResponse(\x01\x12Q\n" +
@@ -887,52 +1042,56 @@ func file_api_matcher_v1_matcher_proto_rawDescGZIP() []byte {
 	return file_api_matcher_v1_matcher_proto_rawDescData
 }
 
-var file_api_matcher_v1_matcher_proto_msgTypes = make([]protoimpl.MessageInfo, 17)
+var file_api_matcher_v1_matcher_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
+var file_api_matcher_v1_matcher_proto_msgTypes = make([]protoimpl.MessageInfo, 18)
 var file_api_matcher_v1_matcher_proto_goTypes = []any{
-	(*Point)(nil),                 // 0: matcher.v1.Point
-	(*NearestRequest)(nil),        // 1: matcher.v1.NearestRequest
-	(*Neighbor)(nil),              // 2: matcher.v1.Neighbor
-	(*NearestResponse)(nil),       // 3: matcher.v1.NearestResponse
-	(*DriverUpdate)(nil),          // 4: matcher.v1.DriverUpdate
-	(*UpdateDriversRequest)(nil),  // 5: matcher.v1.UpdateDriversRequest
-	(*UpdateDriversResponse)(nil), // 6: matcher.v1.UpdateDriversResponse
-	(*RemoveDriverRequest)(nil),   // 7: matcher.v1.RemoveDriverRequest
-	(*RemoveDriverResponse)(nil),  // 8: matcher.v1.RemoveDriverResponse
-	(*CreateOrderRequest)(nil),    // 9: matcher.v1.CreateOrderRequest
-	(*CreateOrderResponse)(nil),   // 10: matcher.v1.CreateOrderResponse
-	(*OffersRequest)(nil),         // 11: matcher.v1.OffersRequest
-	(*Offer)(nil),                 // 12: matcher.v1.Offer
-	(*AnswerOfferRequest)(nil),    // 13: matcher.v1.AnswerOfferRequest
-	(*AnswerOfferResponse)(nil),   // 14: matcher.v1.AnswerOfferResponse
-	(*CompleteOrderRequest)(nil),  // 15: matcher.v1.CompleteOrderRequest
-	(*CompleteOrderResponse)(nil), // 16: matcher.v1.CompleteOrderResponse
+	(OrderStatus)(0),              // 0: matcher.v1.OrderStatus
+	(*Point)(nil),                 // 1: matcher.v1.Point
+	(*NearestRequest)(nil),        // 2: matcher.v1.NearestRequest
+	(*Neighbor)(nil),              // 3: matcher.v1.Neighbor
+	(*NearestResponse)(nil),       // 4: matcher.v1.NearestResponse
+	(*DriverUpdate)(nil),          // 5: matcher.v1.DriverUpdate
+	(*UpdateDriversRequest)(nil),  // 6: matcher.v1.UpdateDriversRequest
+	(*UpdateDriversResponse)(nil), // 7: matcher.v1.UpdateDriversResponse
+	(*RemoveDriverRequest)(nil),   // 8: matcher.v1.RemoveDriverRequest
+	(*RemoveDriverResponse)(nil),  // 9: matcher.v1.RemoveDriverResponse
+	(*CreateOrderRequest)(nil),    // 10: matcher.v1.CreateOrderRequest
+	(*CreateOrderResponse)(nil),   // 11: matcher.v1.CreateOrderResponse
+	(*OffersRequest)(nil),         // 12: matcher.v1.OffersRequest
+	(*Offer)(nil),                 // 13: matcher.v1.Offer
+	(*AnswerOfferRequest)(nil),    // 14: matcher.v1.AnswerOfferRequest
+	(*AnswerOfferResponse)(nil),   // 15: matcher.v1.AnswerOfferResponse
+	(*CompleteOrderRequest)(nil),  // 16: matcher.v1.CompleteOrderRequest
+	(*CompleteOrderResponse)(nil), // 17: matcher.v1.CompleteOrderResponse
+	(*OrderEvent)(nil),            // 18: matcher.v1.OrderEvent
 }
 var file_api_matcher_v1_matcher_proto_depIdxs = []int32{
-	0,  // 0: matcher.v1.NearestRequest.point:type_name -> matcher.v1.Point
-	2,  // 1: matcher.v1.NearestResponse.neighbors:type_name -> matcher.v1.Neighbor
-	0,  // 2: matcher.v1.DriverUpdate.pos:type_name -> matcher.v1.Point
-	4,  // 3: matcher.v1.UpdateDriversRequest.updates:type_name -> matcher.v1.DriverUpdate
-	0,  // 4: matcher.v1.CreateOrderRequest.pickup:type_name -> matcher.v1.Point
-	0,  // 5: matcher.v1.Offer.pickup:type_name -> matcher.v1.Point
-	1,  // 6: matcher.v1.Matcher.Nearest:input_type -> matcher.v1.NearestRequest
-	5,  // 7: matcher.v1.Matcher.UpdateDrivers:input_type -> matcher.v1.UpdateDriversRequest
-	7,  // 8: matcher.v1.Matcher.RemoveDriver:input_type -> matcher.v1.RemoveDriverRequest
-	9,  // 9: matcher.v1.Orders.CreateOrder:input_type -> matcher.v1.CreateOrderRequest
-	11, // 10: matcher.v1.Orders.Offers:input_type -> matcher.v1.OffersRequest
-	13, // 11: matcher.v1.Orders.AnswerOffer:input_type -> matcher.v1.AnswerOfferRequest
-	15, // 12: matcher.v1.Orders.CompleteOrder:input_type -> matcher.v1.CompleteOrderRequest
-	3,  // 13: matcher.v1.Matcher.Nearest:output_type -> matcher.v1.NearestResponse
-	6,  // 14: matcher.v1.Matcher.UpdateDrivers:output_type -> matcher.v1.UpdateDriversResponse
-	8,  // 15: matcher.v1.Matcher.RemoveDriver:output_type -> matcher.v1.RemoveDriverResponse
-	10, // 16: matcher.v1.Orders.CreateOrder:output_type -> matcher.v1.CreateOrderResponse
-	12, // 17: matcher.v1.Orders.Offers:output_type -> matcher.v1.Offer
-	14, // 18: matcher.v1.Orders.AnswerOffer:output_type -> matcher.v1.AnswerOfferResponse
-	16, // 19: matcher.v1.Orders.CompleteOrder:output_type -> matcher.v1.CompleteOrderResponse
-	13, // [13:20] is the sub-list for method output_type
-	6,  // [6:13] is the sub-list for method input_type
-	6,  // [6:6] is the sub-list for extension type_name
-	6,  // [6:6] is the sub-list for extension extendee
-	0,  // [0:6] is the sub-list for field type_name
+	1,  // 0: matcher.v1.NearestRequest.point:type_name -> matcher.v1.Point
+	3,  // 1: matcher.v1.NearestResponse.neighbors:type_name -> matcher.v1.Neighbor
+	1,  // 2: matcher.v1.DriverUpdate.pos:type_name -> matcher.v1.Point
+	5,  // 3: matcher.v1.UpdateDriversRequest.updates:type_name -> matcher.v1.DriverUpdate
+	1,  // 4: matcher.v1.CreateOrderRequest.pickup:type_name -> matcher.v1.Point
+	1,  // 5: matcher.v1.Offer.pickup:type_name -> matcher.v1.Point
+	0,  // 6: matcher.v1.OrderEvent.status:type_name -> matcher.v1.OrderStatus
+	2,  // 7: matcher.v1.Matcher.Nearest:input_type -> matcher.v1.NearestRequest
+	6,  // 8: matcher.v1.Matcher.UpdateDrivers:input_type -> matcher.v1.UpdateDriversRequest
+	8,  // 9: matcher.v1.Matcher.RemoveDriver:input_type -> matcher.v1.RemoveDriverRequest
+	10, // 10: matcher.v1.Orders.CreateOrder:input_type -> matcher.v1.CreateOrderRequest
+	12, // 11: matcher.v1.Orders.Offers:input_type -> matcher.v1.OffersRequest
+	14, // 12: matcher.v1.Orders.AnswerOffer:input_type -> matcher.v1.AnswerOfferRequest
+	16, // 13: matcher.v1.Orders.CompleteOrder:input_type -> matcher.v1.CompleteOrderRequest
+	4,  // 14: matcher.v1.Matcher.Nearest:output_type -> matcher.v1.NearestResponse
+	7,  // 15: matcher.v1.Matcher.UpdateDrivers:output_type -> matcher.v1.UpdateDriversResponse
+	9,  // 16: matcher.v1.Matcher.RemoveDriver:output_type -> matcher.v1.RemoveDriverResponse
+	11, // 17: matcher.v1.Orders.CreateOrder:output_type -> matcher.v1.CreateOrderResponse
+	13, // 18: matcher.v1.Orders.Offers:output_type -> matcher.v1.Offer
+	15, // 19: matcher.v1.Orders.AnswerOffer:output_type -> matcher.v1.AnswerOfferResponse
+	17, // 20: matcher.v1.Orders.CompleteOrder:output_type -> matcher.v1.CompleteOrderResponse
+	14, // [14:21] is the sub-list for method output_type
+	7,  // [7:14] is the sub-list for method input_type
+	7,  // [7:7] is the sub-list for extension type_name
+	7,  // [7:7] is the sub-list for extension extendee
+	0,  // [0:7] is the sub-list for field type_name
 }
 
 func init() { file_api_matcher_v1_matcher_proto_init() }
@@ -945,13 +1104,14 @@ func file_api_matcher_v1_matcher_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_matcher_v1_matcher_proto_rawDesc), len(file_api_matcher_v1_matcher_proto_rawDesc)),
-			NumEnums:      0,
-			NumMessages:   17,
+			NumEnums:      1,
+			NumMessages:   18,
 			NumExtensions: 0,
 			NumServices:   2,
 		},
 		GoTypes:           file_api_matcher_v1_matcher_proto_goTypes,
 		DependencyIndexes: file_api_matcher_v1_matcher_proto_depIdxs,
+		EnumInfos:         file_api_matcher_v1_matcher_proto_enumTypes,
 		MessageInfos:      file_api_matcher_v1_matcher_proto_msgTypes,
 	}.Build()
 	File_api_matcher_v1_matcher_proto = out.File

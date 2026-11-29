@@ -4,6 +4,7 @@ package dispatch
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"math/rand/v2"
 	"slices"
 	"sync"
@@ -24,6 +25,23 @@ const grace = time.Second
 // subBuffer is how many offers wait for a slow Offers stream before new ones are dropped
 const subBuffer = 4096
 
+// Journal keeps orders and their history, the dispatcher writes every change of status there
+type Journal interface {
+	Create(ctx context.Context, id uint64, p geo.Point) error
+	Assign(ctx context.Context, id uint64, driver index.DriverID) error
+	Finish(ctx context.Context, id uint64, s pb.OrderStatus) error
+	// Complete is true also when the driver already completed the order
+	Complete(ctx context.Context, id uint64, driver index.DriverID) (bool, error)
+}
+
+// noJournal keeps nothing
+type noJournal struct{}
+
+func (noJournal) Create(context.Context, uint64, geo.Point) error                { return nil }
+func (noJournal) Assign(context.Context, uint64, index.DriverID) error           { return nil }
+func (noJournal) Finish(context.Context, uint64, pb.OrderStatus) error           { return nil }
+func (noJournal) Complete(context.Context, uint64, index.DriverID) (bool, error) { return false, nil }
+
 type Config struct {
 	Candidates   int           // drivers asked from the index for every offer
 	MaxOffers    int           // drivers the order is offered to before it fails
@@ -35,6 +53,7 @@ type Dispatcher struct {
 	pb.UnimplementedOrdersServer
 	idx index.Index
 	st  *Store
+	j   Journal
 	cfg Config
 
 	mu     sync.Mutex
@@ -56,8 +75,12 @@ type answer struct {
 
 var errNotOffered = status.Error(codes.FailedPrecondition, "the offer is not open")
 
-func New(idx index.Index, st *Store, cfg Config) *Dispatcher {
-	return &Dispatcher{idx: idx, st: st, cfg: cfg, orders: make(map[uint64]*order), subs: make(map[chan *pb.Offer]struct{})}
+// New serves orders, j may be nil and then orders are kept nowhere
+func New(idx index.Index, st *Store, j Journal, cfg Config) *Dispatcher {
+	if j == nil {
+		j = noJournal{}
+	}
+	return &Dispatcher{idx: idx, st: st, j: j, cfg: cfg, orders: make(map[uint64]*order), subs: make(map[chan *pb.Offer]struct{})}
 }
 
 func (d *Dispatcher) CreateOrder(ctx context.Context, req *pb.CreateOrderRequest) (*pb.CreateOrderResponse, error) {
@@ -69,19 +92,22 @@ func (d *Dispatcher) CreateOrder(ctx context.Context, req *pb.CreateOrderRequest
 
 	id, o := d.register()
 	defer d.unregister(id, o)
+	if err := d.j.Create(ctx, id, p); err != nil {
+		return nil, d.failed(err)
+	}
 
 	tried := make([]index.DriverID, 0, d.cfg.MaxOffers)
 	for range d.cfg.MaxOffers {
 		cands, err := d.candidates(p, tried)
 		if err != nil {
-			return nil, d.failed(err)
+			return nil, d.abort(id, err)
 		}
 		if len(cands) == 0 {
 			break
 		}
 		drv, ok, err := d.st.Offer(ctx, id, cands, d.cfg.OfferTimeout+grace)
 		if err != nil {
-			return nil, d.failed(err)
+			return nil, d.abort(id, err)
 		}
 		if !ok {
 			break
@@ -91,13 +117,16 @@ func (d *Dispatcher) CreateOrder(ctx context.Context, req *pb.CreateOrderRequest
 
 		accepted, err := d.wait(ctx, o, id, drv)
 		if err != nil {
-			return nil, d.failed(err)
+			return nil, d.abort(id, err)
 		}
 		if accepted {
 			ordersTotal.WithLabelValues("assigned").Inc()
 			assignSeconds.Observe(time.Since(began).Seconds())
 			return &pb.CreateOrderResponse{OrderId: id, Assigned: true, DriverId: uint64(drv)}, nil
 		}
+	}
+	if err := d.j.Finish(ctx, id, pb.OrderStatus_ORDER_STATUS_NO_DRIVER); err != nil {
+		return nil, d.failed(err)
 	}
 	ordersTotal.WithLabelValues("no_driver").Inc()
 	return &pb.CreateOrderResponse{OrderId: id}, nil
@@ -125,6 +154,14 @@ func (d *Dispatcher) wait(ctx context.Context, o *order, id uint64, drv index.Dr
 					a.result <- errNotOffered
 					offersTotal.WithLabelValues("expired").Inc()
 					return false, nil
+				}
+				if err := d.j.Assign(ctx, id, drv); err != nil {
+					// the order is assigned nowhere but in Redis, so the driver goes back to free
+					rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+					_, _ = d.st.Complete(rctx, id, drv)
+					cancel()
+					a.result <- status.Error(codes.Unavailable, "the order could not be stored")
+					return false, err
 				}
 				a.result <- nil
 				offersTotal.WithLabelValues("accepted").Inc()
@@ -169,12 +206,18 @@ func (d *Dispatcher) AnswerOffer(ctx context.Context, req *pb.AnswerOfferRequest
 	return &pb.AnswerOfferResponse{}, nil
 }
 
+// CompleteOrder frees the driver first, a retry after the journal failed finds the driver free and still completes the order
 func (d *Dispatcher) CompleteOrder(ctx context.Context, req *pb.CompleteOrderRequest) (*pb.CompleteOrderResponse, error) {
-	ok, err := d.st.Complete(ctx, req.GetOrderId(), index.DriverID(req.GetDriverId()))
+	id, drv := req.GetOrderId(), index.DriverID(req.GetDriverId())
+	freed, err := d.st.Complete(ctx, id, drv)
 	if err != nil {
 		return nil, status.Errorf(codes.Unavailable, "redis: %v", err)
 	}
-	if !ok {
+	done, err := d.j.Complete(ctx, id, drv)
+	if err != nil {
+		return nil, status.Errorf(codes.Unavailable, "postgres: %v", err)
+	}
+	if !freed && !done {
 		return nil, status.Error(codes.FailedPrecondition, "the driver is not on this order")
 	}
 	return &pb.CompleteOrderResponse{}, nil
@@ -263,11 +306,29 @@ func (d *Dispatcher) unregister(id uint64, o *order) {
 	close(o.done)
 }
 
+// abort records why the order ended without a driver, the caller may be gone, so the record does not wait for it
+func (d *Dispatcher) abort(id uint64, err error) error {
+	s := pb.OrderStatus_ORDER_STATUS_FAILED
+	if canceled(err) {
+		s = pb.OrderStatus_ORDER_STATUS_CANCELED
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if jerr := d.j.Finish(ctx, id, s); jerr != nil {
+		slog.Warn("order end not stored", "order", id, "status", s.String(), "err", jerr)
+	}
+	return d.failed(err)
+}
+
 func (d *Dispatcher) failed(err error) error {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if canceled(err) {
 		ordersTotal.WithLabelValues("canceled").Inc()
 		return status.FromContextError(err).Err()
 	}
 	ordersTotal.WithLabelValues("error").Inc()
-	return status.Errorf(codes.Unavailable, "redis: %v", err)
+	return status.Errorf(codes.Unavailable, "%v", err)
+}
+
+func canceled(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }

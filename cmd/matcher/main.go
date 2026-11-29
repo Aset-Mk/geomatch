@@ -21,6 +21,7 @@ import (
 	"github.com/Aset-Mk/geomatch/internal/feed"
 	"github.com/Aset-Mk/geomatch/internal/index"
 	"github.com/Aset-Mk/geomatch/internal/logging"
+	"github.com/Aset-Mk/geomatch/internal/orderdb"
 	pb "github.com/Aset-Mk/geomatch/internal/pb/matcherv1"
 	"github.com/Aset-Mk/geomatch/internal/redisindex"
 	"github.com/Aset-Mk/geomatch/internal/serve"
@@ -64,7 +65,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	slog.Info("matcher started", "addr", lis.Addr().String(), "metrics_addr", mcfg.MetricsAddr, "index", mcfg.Index, "cell_size", mcfg.CellSize, "driver_ttl", mcfg.DriverTTL.String(), "assign", mcfg.Assign, "candidates", mcfg.Candidates, "max_offers", mcfg.MaxOffers, "offer_timeout", mcfg.OfferTimeout.String(), "max_conns", mcfg.MaxConns, "kafka_brokers", mcfg.KafkaBrokers, "kafka_topic", mcfg.KafkaTopic)
+	slog.Info("matcher started", "addr", lis.Addr().String(), "metrics_addr", mcfg.MetricsAddr, "index", mcfg.Index, "cell_size", mcfg.CellSize, "driver_ttl", mcfg.DriverTTL.String(), "assign", mcfg.Assign, "candidates", mcfg.Candidates, "max_offers", mcfg.MaxOffers, "offer_timeout", mcfg.OfferTimeout.String(), "postgres", mcfg.PostgresURL != "", "max_conns", mcfg.MaxConns, "kafka_brokers", mcfg.KafkaBrokers, "kafka_topic", mcfg.KafkaTopic)
 	if err := run(ctx, lis, mcfg); err != nil {
 		slog.Error("serve", "err", err)
 		os.Exit(1)
@@ -94,8 +95,26 @@ func run(ctx context.Context, lis net.Listener, cfg matcherConfig) error {
 			return fmt.Errorf("redis: %w", err)
 		}
 		defer rc.Close()
+		var j dispatch.Journal
+		if cfg.PostgresURL != "" {
+			db, err := orderdb.Open(ctx, cfg.PostgresURL, cfg.PostgresConns)
+			if err != nil {
+				return fmt.Errorf("postgres: %w", err)
+			}
+			defer db.Close()
+			j = db
+			if len(cfg.KafkaBrokers) == 0 {
+				slog.Warn("no KAFKA_BROKERS, order events stay in the outbox")
+			} else {
+				stopRelay, err := relay(ctx, db, cfg)
+				if err != nil {
+					return err
+				}
+				defer stopRelay()
+			}
+		}
 		st := dispatch.NewStore(rc)
-		pb.RegisterOrdersServer(svc.GRPC, dispatch.New(idx, st, dispatch.Config{Candidates: cfg.Candidates, MaxOffers: cfg.MaxOffers, OfferTimeout: cfg.OfferTimeout}))
+		pb.RegisterOrdersServer(svc.GRPC, dispatch.New(idx, st, j, dispatch.Config{Candidates: cfg.Candidates, MaxOffers: cfg.MaxOffers, OfferTimeout: cfg.OfferTimeout}))
 	}
 
 	// a broken Kafka stops the matcher as a signal does
@@ -141,6 +160,29 @@ func run(ctx context.Context, lis net.Listener, cfg matcherConfig) error {
 	return nil
 }
 
+// relay sends order events from the outbox to Kafka until the returned stop is called
+func relay(ctx context.Context, db *orderdb.DB, cfg matcherConfig) (stop func(), err error) {
+	cl, err := kgo.NewClient(kgo.SeedBrokers(cfg.KafkaBrokers...))
+	if err != nil {
+		return nil, fmt.Errorf("kafka: %w", err)
+	}
+	if err := feed.EnsureTopic(ctx, cl, cfg.OrderTopic, cfg.KafkaPartitions, orderdb.EventsKeep); err != nil {
+		cl.Close()
+		return nil, fmt.Errorf("kafka: %w", err)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		orderdb.NewRelay(db, cl, cfg.OrderTopic, cfg.OutboxBatch, cfg.OutboxPoll).Run(ctx)
+	}()
+	return func() {
+		cancel()
+		<-done
+		cl.Close()
+	}, nil
+}
+
 // follow creates the topic if the matcher is the first to start, then reads it
 func follow(ctx context.Context, m *server.Server, cfg matcherConfig, ready func()) error {
 	opts := []kgo.Opt{kgo.SeedBrokers(cfg.KafkaBrokers...)}
@@ -148,7 +190,7 @@ func follow(ctx context.Context, m *server.Server, cfg matcherConfig, ready func
 	if err != nil {
 		return err
 	}
-	err = feed.EnsureTopic(ctx, cl, cfg.KafkaTopic, cfg.KafkaPartitions)
+	err = feed.EnsureTopic(ctx, cl, cfg.KafkaTopic, cfg.KafkaPartitions, feed.PositionsKeep)
 	cl.Close()
 	if err != nil {
 		return err

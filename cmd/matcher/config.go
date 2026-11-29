@@ -11,18 +11,23 @@ import (
 )
 
 type matcherConfig struct {
-	ListenAddr   string
-	Index        string  // grid or redis
-	CellSize     float64 // grid cell side, meters
-	RedisAddr    string
-	RedisRadius  float64       // meters, a search widens from it until k drivers are found
-	DriverTTL    time.Duration // a driver silent for longer is removed
-	Assign       bool          // serve the Orders API, driver states live in Redis at RedisAddr
-	Candidates   int
-	MaxOffers    int
-	OfferTimeout time.Duration
-	KafkaBrokers []string // empty takes driver positions only over gRPC
-	KafkaTopic   string
+	ListenAddr    string
+	Index         string  // grid or redis
+	CellSize      float64 // grid cell side, meters
+	RedisAddr     string
+	RedisRadius   float64       // meters, a search widens from it until k drivers are found
+	DriverTTL     time.Duration // a driver silent for longer is removed
+	Assign        bool          // serve the Orders API, driver states live in Redis at RedisAddr
+	Candidates    int
+	MaxOffers     int
+	OfferTimeout  time.Duration
+	PostgresURL   string // empty keeps orders nowhere
+	PostgresConns int32
+	KafkaBrokers  []string // empty takes driver positions only over gRPC and leaves order events in the outbox
+	KafkaTopic    string
+	OrderTopic    string
+	OutboxBatch   int
+	OutboxPoll    time.Duration // how long the relay waits when the outbox had less than a batch
 	// partitions of a topic the matcher creates, a topic that exists keeps its own
 	KafkaPartitions int32
 	serve.Config
@@ -41,8 +46,13 @@ func loadMatcherConfig() (matcherConfig, error) {
 		Candidates:      config.Env("CANDIDATES", 10, strconv.Atoi, &errs),
 		MaxOffers:       config.Env("MAX_OFFERS", 3, strconv.Atoi, &errs),
 		OfferTimeout:    config.Env("OFFER_TIMEOUT", 10*time.Second, time.ParseDuration, &errs),
+		PostgresURL:     config.Env("POSTGRES_URL", "", config.String, &errs),
+		PostgresConns:   config.Env("POSTGRES_CONNS", int32(32), config.Int32, &errs),
 		KafkaBrokers:    config.Env("KAFKA_BROKERS", nil, config.List, &errs),
 		KafkaTopic:      config.Env("KAFKA_TOPIC", "driver-positions", config.String, &errs),
+		OrderTopic:      config.Env("ORDER_TOPIC", "order-events", config.String, &errs),
+		OutboxBatch:     config.Env("OUTBOX_BATCH", 1000, strconv.Atoi, &errs),
+		OutboxPoll:      config.Env("OUTBOX_POLL", 10*time.Millisecond, time.ParseDuration, &errs),
 		KafkaPartitions: config.Env("KAFKA_PARTITIONS", int32(8), config.Int32, &errs),
 		Config: serve.Config{
 			ShutdownTimeout: config.Env("SHUTDOWN_TIMEOUT", 5*time.Second, time.ParseDuration, &errs),
@@ -68,6 +78,12 @@ func loadMatcherConfig() (matcherConfig, error) {
 	}
 	if cfg.DriverTTL <= 0 {
 		errs = append(errs, errors.New("DRIVER_TTL must be > 0"))
+	}
+	if cfg.PostgresURL != "" && !cfg.Assign {
+		errs = append(errs, errors.New("POSTGRES_URL needs ASSIGN"))
+	}
+	if cfg.PostgresConns <= 0 || cfg.OutboxBatch <= 0 || cfg.OutboxPoll <= 0 {
+		errs = append(errs, errors.New("POSTGRES_CONNS, OUTBOX_BATCH and OUTBOX_POLL must be > 0"))
 	}
 	if cfg.KafkaPartitions <= 0 {
 		errs = append(errs, errors.New("KAFKA_PARTITIONS must be > 0"))

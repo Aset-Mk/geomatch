@@ -30,6 +30,23 @@ services:
       - "6379:6379"
     profiles: ["redis"]
 
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: geomatch
+      POSTGRES_PASSWORD: geomatch
+      POSTGRES_DB: geomatch
+    volumes:
+      - pgdata:/var/lib/postgresql
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "geomatch"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+    profiles: ["postgres"]
+
   gateway:
     build: .
     command: ["/gateway"]
@@ -116,3 +133,6 @@ services:
       - "3000:3000"
     depends_on:
       - prometheus
+
+volumes:
+  pgdata:

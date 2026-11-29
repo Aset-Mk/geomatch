@@ -10,7 +10,7 @@ import (
 	"github.com/Aset-Mk/geomatch/internal/index"
 )
 
-// driverKey is absent while the driver is free, otherwise it holds "offer:<order>" with a TTL or "ride:<order>" without one
+// the key of a driver is absent while the driver is free, otherwise it holds "offer:<order>" with a TTL or "ride:<order>" without one
 // The {city} tag puts all drivers of the city in one cluster slot, so one script can take any of them
 func driverKey(id index.DriverID) string {
 	return "{city}:driver:" + strconv.FormatUint(uint64(id), 10)

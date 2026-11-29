@@ -98,3 +98,24 @@ message CompleteOrderRequest {
 }
 
 message CompleteOrderResponse {}
+
+enum OrderStatus {
+  ORDER_STATUS_UNSPECIFIED = 0;
+  ORDER_STATUS_CREATED = 1;
+  ORDER_STATUS_ASSIGNED = 2;
+  ORDER_STATUS_NO_DRIVER = 3;
+  ORDER_STATUS_CANCELED = 4;
+  ORDER_STATUS_FAILED = 5;
+  ORDER_STATUS_COMPLETED = 6;
+}
+
+// OrderEvent is a change of order status in the order-events topic, keyed by the order
+message OrderEvent {
+  // the same event can come twice, the id tells a repeat from a new one
+  uint64 event_id = 1;
+  uint64 order_id = 2;
+  OrderStatus status = 3;
+  // set from ASSIGNED on
+  uint64 driver_id = 4;
+  int64 at_unix_micro = 5;
+}

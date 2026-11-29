@@ -1,0 +1,110 @@
+package orderdb
+
+import (
+	"context"
+	"encoding/binary"
+	"log/slog"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/twmb/franz-go/pkg/kgo"
+	"google.golang.org/protobuf/proto"
+
+	pb "github.com/Aset-Mk/geomatch/internal/pb/matcherv1"
+)
+
+// EventsKeep is how long the order-events topic keeps records
+const EventsKeep = 7 * 24 * time.Hour
+
+// Producer sends records and waits for Kafka to ack them, *kgo.Client is one
+type Producer interface {
+	ProduceSync(ctx context.Context, rs ...*kgo.Record) kgo.ProduceResults
+}
+
+// Relay moves events from the outbox to Kafka, an event can reach Kafka twice but is never lost
+type Relay struct {
+	db    *DB
+	kafka Producer
+	topic string
+	batch int
+	poll  time.Duration
+}
+
+func NewRelay(db *DB, kafka Producer, topic string, batch int, poll time.Duration) *Relay {
+	return &Relay{db: db, kafka: kafka, topic: topic, batch: batch, poll: poll}
+}
+
+// Run sends events until ctx is done, it waits poll only when the outbox has less than a batch
+func (r *Relay) Run(ctx context.Context) {
+	for {
+		n, err := r.Send(ctx)
+		if err != nil && ctx.Err() == nil {
+			outboxErrors.Inc()
+			slog.Warn("outbox", "err", err)
+		}
+		if n == r.batch && err == nil {
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(r.poll):
+		}
+	}
+}
+
+// the batch stays locked until the transaction ends, so another relay skips it instead of sending it twice
+// the ids come from the outbox first, with a join the planner read the whole history, which only grows
+const takeSQL = `
+SELECT id, order_id, status, coalesce(driver_id, 0), at
+FROM order_events
+WHERE id = ANY (ARRAY (SELECT event_id FROM outbox ORDER BY event_id LIMIT $1 FOR UPDATE SKIP LOCKED))
+ORDER BY id`
+
+// Send moves one batch and returns how many events it sent
+func (r *Relay) Send(ctx context.Context) (int, error) {
+	tx, err := r.db.pool.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	// a rollback after Commit does nothing
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+
+	rows, err := tx.Query(ctx, takeSQL, r.batch)
+	if err != nil {
+		return 0, err
+	}
+	events, err := pgx.CollectRows(rows, scanEvent)
+	if err != nil || len(events) == 0 {
+		return 0, err
+	}
+
+	recs := make([]*kgo.Record, len(events))
+	ids := make([]int64, len(events))
+	for i, e := range events {
+		v, err := proto.Marshal(&pb.OrderEvent{EventId: e.ID, OrderId: e.Order, Status: e.Status, DriverId: e.Driver, AtUnixMicro: e.At.UnixMicro()})
+		if err != nil {
+			return 0, err
+		}
+		// one order goes to one partition, so its events stay in order
+		recs[i] = &kgo.Record{Topic: r.topic, Key: binary.BigEndian.AppendUint64(nil, e.Order), Value: v}
+		ids[i] = int64(e.ID)
+	}
+	if err := r.kafka.ProduceSync(ctx, recs...).FirstErr(); err != nil {
+		return 0, err
+	}
+
+	// if the delete or the commit fails, the events stay in the outbox and go to Kafka again
+	if _, err := tx.Exec(ctx, `DELETE FROM outbox WHERE event_id = ANY($1)`, ids); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, err
+	}
+	now := time.Now()
+	for _, e := range events {
+		outboxLag.Observe(now.Sub(e.At).Seconds())
+	}
+	outboxSent.Add(float64(len(events)))
+	return len(events), nil
+}
