@@ -24,6 +24,11 @@ var (
 		Help: "Outbox batches that failed and will be sent again",
 	})
 
+	outboxLeader = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "geomatch_outbox_leader",
+		Help: "1 while this matcher holds the lock and sends the outbox",
+	})
+
 	outboxLag = promauto.NewHistogram(prometheus.HistogramOpts{
 		Name:    "geomatch_outbox_lag_seconds",
 		Help:    "Time from an order change in Postgres to its event acked by Kafka",

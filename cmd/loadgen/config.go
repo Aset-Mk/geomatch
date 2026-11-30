@@ -27,8 +27,9 @@ type loadgenConfig struct {
 	DriverWorkers int
 	UpdateBatch   int
 	UpdateLinger  time.Duration
-	MatcherAddr   string // empty runs the index in this process
-	MatcherConns  int
+	MatcherAddr   string   // empty runs the index in this process
+	MatcherAddrs  []string // MatcherAddr split by commas, orders go to every matcher in turn
+	MatcherConns  int      // connections to every matcher
 	MetricsAddr   string   // empty serves no metrics
 	DriverConns   int      // 0 sends all drivers over one stream, otherwise each driver has its own stream
 	DriverAddrs   []string // matcher addresses for driver connections, one address has only ~28k local ports
@@ -67,6 +68,13 @@ func loadLoadgenConfig() (loadgenConfig, error) {
 		RideTime:      config.Env("RIDE_TIME", 5*time.Second, time.ParseDuration, &errs),
 	}
 
+	if cfg.MatcherAddr != "" {
+		cfg.MatcherAddrs = strings.Split(cfg.MatcherAddr, ",")
+	}
+	// with several matchers positions go through the gateway and Kafka, so every matcher sees them
+	if len(cfg.MatcherAddrs) > 1 && cfg.Drivers > 0 {
+		errs = append(errs, errors.New("several MATCHER_ADDR need DRIVERS=0"))
+	}
 	cfg.DriverAddrs = strings.Split(config.Env("DRIVER_ADDRS", cfg.MatcherAddr, config.String, &errs), ",")
 	if cfg.DriverConns < 0 {
 		errs = append(errs, errors.New("DRIVER_CONNS must be >= 0"))

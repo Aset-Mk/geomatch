@@ -14,6 +14,8 @@ import (
 
 	"github.com/redis/rueidis"
 	"github.com/twmb/franz-go/pkg/kgo"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 
 	"github.com/Aset-Mk/geomatch/internal/config"
@@ -65,7 +67,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	slog.Info("matcher started", "addr", lis.Addr().String(), "metrics_addr", mcfg.MetricsAddr, "index", mcfg.Index, "cell_size", mcfg.CellSize, "driver_ttl", mcfg.DriverTTL.String(), "assign", mcfg.Assign, "candidates", mcfg.Candidates, "max_offers", mcfg.MaxOffers, "offer_timeout", mcfg.OfferTimeout.String(), "postgres", mcfg.PostgresURL != "", "max_conns", mcfg.MaxConns, "kafka_brokers", mcfg.KafkaBrokers, "kafka_topic", mcfg.KafkaTopic)
+	slog.Info("matcher started", "addr", lis.Addr().String(), "metrics_addr", mcfg.MetricsAddr, "index", mcfg.Index, "cell_size", mcfg.CellSize, "driver_ttl", mcfg.DriverTTL.String(), "assign", mcfg.Assign, "candidates", mcfg.Candidates, "max_offers", mcfg.MaxOffers, "offer_timeout", mcfg.OfferTimeout.String(), "postgres", mcfg.PostgresURL != "", "replica", mcfg.Replica, "peers", mcfg.Peers, "max_conns", mcfg.MaxConns, "kafka_brokers", mcfg.KafkaBrokers, "kafka_topic", mcfg.KafkaTopic)
 	if err := run(ctx, lis, mcfg); err != nil {
 		slog.Error("serve", "err", err)
 		os.Exit(1)
@@ -114,7 +116,18 @@ func run(ctx context.Context, lis net.Listener, cfg matcherConfig) error {
 			}
 		}
 		st := dispatch.NewStore(rc)
-		pb.RegisterOrdersServer(svc.GRPC, dispatch.New(idx, st, j, dispatch.Config{Candidates: cfg.Candidates, MaxOffers: cfg.MaxOffers, OfferTimeout: cfg.OfferTimeout}))
+		d := dispatch.New(idx, st, j, dispatch.Config{Candidates: cfg.Candidates, MaxOffers: cfg.MaxOffers, OfferTimeout: cfg.OfferTimeout})
+		if len(cfg.Peers) > 0 {
+			peers, closePeers, err := dialPeers(cfg)
+			if err != nil {
+				return err
+			}
+			defer closePeers()
+			if err := d.Join(ctx, cfg.Replica, peers, rc); err != nil {
+				return fmt.Errorf("redis: %w", err)
+			}
+		}
+		pb.RegisterOrdersServer(svc.GRPC, d)
 	}
 
 	// a broken Kafka stops the matcher as a signal does
@@ -158,6 +171,30 @@ func run(ctx context.Context, lis net.Listener, cfg matcherConfig) error {
 		return err
 	}
 	return nil
+}
+
+// dialPeers connects to the other matchers, the client of this one stays nil
+func dialPeers(cfg matcherConfig) ([]pb.OrdersClient, func(), error) {
+	peers := make([]pb.OrdersClient, len(cfg.Peers))
+	var conns []*grpc.ClientConn
+	closeAll := func() {
+		for _, c := range conns {
+			_ = c.Close()
+		}
+	}
+	for i, addr := range cfg.Peers {
+		if i == cfg.Replica {
+			continue
+		}
+		c, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		if err != nil {
+			closeAll()
+			return nil, nil, fmt.Errorf("peer %s: %w", addr, err)
+		}
+		conns = append(conns, c)
+		peers[i] = pb.NewOrdersClient(c)
+	}
+	return peers, closeAll, nil
 }
 
 // relay sends order events from the outbox to Kafka until the returned stop is called

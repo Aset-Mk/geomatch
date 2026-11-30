@@ -19,8 +19,8 @@ import (
 	pb "github.com/Aset-Mk/geomatch/internal/pb/matcherv1"
 )
 
-// open gives the test its own empty database on the server at POSTGRES_TEST_URL
-func open(t *testing.T) *DB {
+// testURL gives the test its own empty database on the server at POSTGRES_TEST_URL
+func testURL(t *testing.T) string {
 	t.Helper()
 	url := os.Getenv("POSTGRES_TEST_URL")
 	if url == "" {
@@ -45,7 +45,12 @@ func open(t *testing.T) *DB {
 		t.Fatalf("POSTGRES_TEST_URL: %v", err)
 	}
 	u.Path = "/" + name
-	db, err := Open(ctx, u.String(), 8)
+	return u.String()
+}
+
+func open(t *testing.T) *DB {
+	t.Helper()
+	db, err := Open(context.Background(), testURL(t), 8)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -149,10 +154,11 @@ func (p *producer) ids() []uint64 {
 	return out
 }
 
-func createOrders(t *testing.T, db *DB, n int) {
+// createOrders creates n orders with ids from first on
+func createOrders(t *testing.T, db *DB, first, n int) {
 	t.Helper()
 	for i := range n {
-		if err := db.Create(context.Background(), uint64(i+1), center); err != nil {
+		if err := db.Create(context.Background(), uint64(first+i), center); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -160,7 +166,7 @@ func createOrders(t *testing.T, db *DB, n int) {
 
 func TestRelaySendsAgainAfterFailedCommit(t *testing.T) {
 	db := open(t)
-	createOrders(t, db, 5)
+	createOrders(t, db, 1, 5)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	// the matcher dies after Kafka took the batch but before the outbox forgot it
@@ -185,7 +191,7 @@ func TestRelaySendsAgainAfterFailedCommit(t *testing.T) {
 
 func TestTwoRelaysNeverSendOneEvent(t *testing.T) {
 	db := open(t)
-	createOrders(t, db, 200)
+	createOrders(t, db, 1, 200)
 
 	p := &producer{wait: 20 * time.Millisecond}
 	var wg sync.WaitGroup
@@ -216,5 +222,73 @@ func TestTwoRelaysNeverSendOneEvent(t *testing.T) {
 	}
 	if len(seen) != 200 {
 		t.Errorf("%d events sent, want 200", len(seen))
+	}
+}
+
+func TestMatchersMigrateTogether(t *testing.T) {
+	// one race is often missed, five empty databases catch it
+	for range 5 {
+		url := testURL(t)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Go(func() {
+				<-start
+				db, err := Open(context.Background(), url, 2)
+				if err != nil {
+					t.Errorf("Open: %v", err)
+					return
+				}
+				db.Close()
+			})
+		}
+		close(start)
+		wg.Wait()
+	}
+}
+
+func TestOneRelaySendsAtATime(t *testing.T) {
+	db := open(t)
+	createOrders(t, db, 1, 100)
+
+	ps := []*producer{{wait: 5 * time.Millisecond}, {wait: 5 * time.Millisecond}}
+	cancels := make([]context.CancelFunc, len(ps))
+	var wg sync.WaitGroup
+	t.Cleanup(wg.Wait)
+	for i, p := range ps {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancels[i] = cancel
+		t.Cleanup(cancel)
+		wg.Go(func() { NewRelay(db, p, "order-events", 10, time.Millisecond).Run(ctx) })
+	}
+	sent := func() (a, b int) { return len(ps[0].ids()), len(ps[1].ids()) }
+	waitFor := func(what string, ok func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		for !ok() {
+			if time.Now().After(deadline) {
+				a, b := sent()
+				t.Fatalf("%s, relays sent %d and %d", what, a, b)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+
+	waitFor("the outbox is not sent", func() bool { a, b := sent(); return a+b == 100 })
+	a, b := sent()
+	if a != 0 && b != 0 {
+		t.Fatalf("both relays sent, %d and %d", a, b)
+	}
+	leader, other := 0, 1
+	if b > 0 {
+		leader, other = 1, 0
+	}
+
+	// the leader stops, the other relay takes the lock and sends what comes next
+	cancels[leader]()
+	createOrders(t, db, 1000, 50)
+	waitFor("the other relay did not take over", func() bool { return len(ps[other].ids()) == 50 })
+	if n := len(ps[leader].ids()); n != 100 {
+		t.Errorf("the stopped relay sent %d events, want 100", n)
 	}
 }

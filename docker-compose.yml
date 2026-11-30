@@ -28,10 +28,12 @@ services:
     command: ["redis-server", "--save", "", "--appendonly", "no"]
     ports:
       - "6379:6379"
-    profiles: ["redis"]
+    profiles: ["redis", "replicas"]
 
   postgres:
     image: postgres:18
+    # every matcher keeps up to POSTGRES_CONNS connections and one more for the outbox lock
+    command: ["postgres", "-c", "max_connections=300"]
     environment:
       POSTGRES_USER: geomatch
       POSTGRES_PASSWORD: geomatch
@@ -45,7 +47,7 @@ services:
       interval: 2s
       timeout: 2s
       retries: 15
-    profiles: ["postgres"]
+    profiles: ["postgres", "replicas"]
 
   gateway:
     build: .
@@ -82,6 +84,50 @@ services:
     depends_on:
       kafka:
         condition: service_healthy
+
+  # three matchers share drivers through Redis and orders through Postgres, orders go to any of them
+  matcher-0: &replica
+    build: .
+    command: ["/matcher"]
+    environment: &replica-env
+      KAFKA_BROKERS: kafka:9092
+      ASSIGN: "true"
+      REDIS_ADDR: redis:6379
+      POSTGRES_URL: postgres://geomatch:geomatch@postgres:5432/geomatch
+      PEERS: matcher-0:50051,matcher-1:50051,matcher-2:50051
+      REPLICA: "0"
+    ports:
+      - "50061:50051"
+    healthcheck:
+      test: ["CMD", "/matcher", "-health"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+    stop_grace_period: 10s
+    depends_on:
+      kafka:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+    profiles: ["replicas"]
+
+  matcher-1:
+    <<: *replica
+    environment:
+      <<: *replica-env
+      REPLICA: "1"
+    ports:
+      - "50062:50051"
+
+  matcher-2:
+    <<: *replica
+    environment:
+      <<: *replica-env
+      REPLICA: "2"
+    ports:
+      - "50063:50051"
 
   drivers:
     build: .

@@ -69,9 +69,9 @@ func main() {
 	var remote *client.Client
 	var assigner *load.Assigner
 	if lcfg.MatcherAddr != "" {
-		conns := make([]grpc.ClientConnInterface, lcfg.MatcherConns)
+		conns := make([]grpc.ClientConnInterface, lcfg.MatcherConns*len(lcfg.MatcherAddrs))
 		for i := range conns {
-			conn, err := grpc.NewClient(lcfg.MatcherAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+			conn, err := grpc.NewClient(lcfg.MatcherAddrs[i%len(lcfg.MatcherAddrs)], grpc.WithTransportCredentials(insecure.NewCredentials()))
 			if err != nil {
 				slog.Error("matcher client", "err", err)
 				os.Exit(1)
@@ -82,7 +82,8 @@ func main() {
 		remote = client.New(conns...)
 		idx = remote
 		if lcfg.Assign {
-			dc, err := grpc.NewClient(lcfg.MatcherAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+			// the drivers hear offers from the first matcher, it passes their answers to the others
+			dc, err := grpc.NewClient(lcfg.MatcherAddrs[0], grpc.WithTransportCredentials(insecure.NewCredentials()))
 			if err != nil {
 				slog.Error("driver client", "err", err)
 				os.Exit(1)

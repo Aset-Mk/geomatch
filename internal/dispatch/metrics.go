@@ -21,6 +21,11 @@ var (
 		Help: "Offers not sent to an Offers stream that was behind",
 	})
 
+	answersForwarded = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "geomatch_answers_forwarded_total",
+		Help: "Driver answers passed to the matcher that waits for the order",
+	})
+
 	assignSeconds = promauto.NewHistogram(prometheus.HistogramOpts{
 		Name:    "geomatch_assign_seconds",
 		Help:    "Time from a new order to the driver who accepted it",

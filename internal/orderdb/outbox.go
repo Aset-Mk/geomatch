@@ -34,20 +34,70 @@ func NewRelay(db *DB, kafka Producer, topic string, batch int, poll time.Duratio
 	return &Relay{db: db, kafka: kafka, topic: topic, batch: batch, poll: poll}
 }
 
-// Run sends events until ctx is done, it waits poll only when the outbox has less than a batch
+// relayLock is held by the only relay that sends, so events of an order stay in order
+const relayLock = 4_200_001
+
+// Run sends events until ctx is done, while another relay holds the lock it waits
 func (r *Relay) Run(ctx context.Context) {
+	for {
+		if err := r.lead(ctx); err != nil && ctx.Err() == nil {
+			outboxErrors.Inc()
+			slog.Warn("outbox", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+// lead waits for the lock and sends while it holds it, it waits poll only when the outbox has less than a batch
+func (r *Relay) lead(ctx context.Context) error {
+	c, err := r.db.pool.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	// the lock belongs to the session, so the connection is closed instead of going back to the pool with it
+	conn := c.Hijack()
+	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
+	for {
+		var ok bool
+		if err := conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", relayLock).Scan(&ok); err != nil {
+			return err
+		}
+		if ok {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(time.Second):
+		}
+	}
+	outboxLeader.Set(1)
+	defer outboxLeader.Set(0)
+
+	checked := time.Now()
 	for {
 		n, err := r.Send(ctx)
 		if err != nil && ctx.Err() == nil {
 			outboxErrors.Inc()
 			slog.Warn("outbox", "err", err)
 		}
+		// a lost session lost the lock too, and another relay may be sending already
+		if time.Since(checked) > time.Second {
+			if err := conn.Ping(ctx); err != nil {
+				return err
+			}
+			checked = time.Now()
+		}
 		if n == r.batch && err == nil {
 			continue
 		}
 		select {
 		case <-ctx.Done():
-			return
+			return nil
 		case <-time.After(r.poll):
 		}
 	}

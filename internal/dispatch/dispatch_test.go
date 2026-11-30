@@ -205,3 +205,86 @@ func TestCanceledOrderFreesDriver(t *testing.T) {
 		t.Fatal("driver 0 stays offered an order nobody waits for")
 	}
 }
+
+// startMatchers serves n dispatchers on one Redis as one cluster, each with the same drivers in its index
+func startMatchers(t *testing.T, n, drivers int, cfg dispatch.Config) []pb.OrdersClient {
+	t.Helper()
+	srv := miniredis.RunT(t)
+	clients := make([]pb.OrdersClient, n)
+	lis := make([]*bufconn.Listener, n)
+	for i := range n {
+		lis[i] = bufconn.Listen(1 << 20)
+		l := lis[i]
+		conn, err := grpc.NewClient("passthrough:///bufnet",
+			grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return l.DialContext(ctx) }),
+			grpc.WithTransportCredentials(insecure.NewCredentials()))
+		if err != nil {
+			t.Fatalf("NewClient: %v", err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		clients[i] = pb.NewOrdersClient(conn)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	for i := range n {
+		rc, err := rueidis.NewClient(rueidis.ClientOption{InitAddress: []string{srv.Addr()}, DisableCache: true})
+		if err != nil {
+			t.Fatalf("rueidis: %v", err)
+		}
+		t.Cleanup(rc.Close)
+		idx := index.NewNaive()
+		for d := range drivers {
+			idx.Upsert(index.DriverID(d), geo.Offset(center, float64(d)*100, 0))
+		}
+		d := dispatch.New(idx, dispatch.NewStore(rc), nil, cfg)
+		if err := d.Join(ctx, i, clients, rc); err != nil {
+			t.Fatalf("Join: %v", err)
+		}
+		gs := grpc.NewServer()
+		pb.RegisterOrdersServer(gs, d)
+		go func() { _ = gs.Serve(lis[i]) }()
+		t.Cleanup(gs.Stop)
+	}
+	return clients
+}
+
+func TestMatchersShareDrivers(t *testing.T) {
+	const drivers, orders = 50, 1000
+	ms := startMatchers(t, 2, drivers, dispatch.Config{Candidates: 10, MaxOffers: 3, OfferTimeout: 5 * time.Second})
+	// the drivers hear offers and answer through the first matcher only
+	answer(t, ms[0], func(*pb.Offer) (bool, bool) { return true, true })
+
+	// the offer reaches the drivers through Redis and the answer comes back through the first matcher
+	first := create(t, ms[1])
+	if !first.GetAssigned() {
+		t.Fatal("an order on the second matcher got no driver")
+	}
+
+	var mu sync.Mutex
+	got := map[uint64]int{first.GetDriverId(): 1}
+	var wg sync.WaitGroup
+	for i := range orders {
+		wg.Go(func() {
+			resp, err := ms[i%len(ms)].CreateOrder(context.Background(), &pb.CreateOrderRequest{Pickup: &pb.Point{Lat: center.Lat, Lon: center.Lon}})
+			if err != nil {
+				t.Errorf("CreateOrder: %v", err)
+				return
+			}
+			if resp.GetAssigned() {
+				mu.Lock()
+				got[resp.GetDriverId()]++
+				mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+
+	for id, n := range got {
+		if n > 1 {
+			t.Errorf("driver %d got %d orders", id, n)
+		}
+	}
+	if len(got) != 10 {
+		t.Errorf("%d drivers assigned, want 10", len(got))
+	}
+}

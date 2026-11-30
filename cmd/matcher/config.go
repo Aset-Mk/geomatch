@@ -21,7 +21,9 @@ type matcherConfig struct {
 	Candidates    int
 	MaxOffers     int
 	OfferTimeout  time.Duration
-	PostgresURL   string // empty keeps orders nowhere
+	Replica       int      // number of this matcher in Peers
+	Peers         []string // Orders API addresses of every matcher by number, empty runs the matcher alone
+	PostgresURL   string   // empty keeps orders nowhere
 	PostgresConns int32
 	KafkaBrokers  []string // empty takes driver positions only over gRPC and leaves order events in the outbox
 	KafkaTopic    string
@@ -46,6 +48,8 @@ func loadMatcherConfig() (matcherConfig, error) {
 		Candidates:      config.Env("CANDIDATES", 10, strconv.Atoi, &errs),
 		MaxOffers:       config.Env("MAX_OFFERS", 3, strconv.Atoi, &errs),
 		OfferTimeout:    config.Env("OFFER_TIMEOUT", 10*time.Second, time.ParseDuration, &errs),
+		Replica:         config.Env("REPLICA", 0, strconv.Atoi, &errs),
+		Peers:           config.Env("PEERS", nil, config.List, &errs),
 		PostgresURL:     config.Env("POSTGRES_URL", "", config.String, &errs),
 		PostgresConns:   config.Env("POSTGRES_CONNS", int32(32), config.Int32, &errs),
 		KafkaBrokers:    config.Env("KAFKA_BROKERS", nil, config.List, &errs),
@@ -78,6 +82,12 @@ func loadMatcherConfig() (matcherConfig, error) {
 	}
 	if cfg.DriverTTL <= 0 {
 		errs = append(errs, errors.New("DRIVER_TTL must be > 0"))
+	}
+	if len(cfg.Peers) > 0 && !cfg.Assign {
+		errs = append(errs, errors.New("PEERS needs ASSIGN"))
+	}
+	if cfg.Replica < 0 || len(cfg.Peers) > 0 && cfg.Replica >= len(cfg.Peers) || cfg.Replica > 255 {
+		errs = append(errs, errors.New("REPLICA must be a number in PEERS and below 256"))
 	}
 	if cfg.PostgresURL != "" && !cfg.Assign {
 		errs = append(errs, errors.New("POSTGRES_URL needs ASSIGN"))

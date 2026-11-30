@@ -10,9 +10,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/redis/rueidis"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/Aset-Mk/geomatch/internal/geo"
 	"github.com/Aset-Mk/geomatch/internal/index"
@@ -24,6 +26,12 @@ const grace = time.Second
 
 // subBuffer is how many offers wait for a slow Offers stream before new ones are dropped
 const subBuffer = 4096
+
+// offersChannel carries every offer to the drivers connected to any matcher
+const offersChannel = "{city}:offers"
+
+// ownerShift puts the number of the matcher that waits for the order in the top byte of the order id
+const ownerShift = 56
 
 // Journal keeps orders and their history, the dispatcher writes every change of status there
 type Journal interface {
@@ -55,6 +63,11 @@ type Dispatcher struct {
 	st  *Store
 	j   Journal
 	cfg Config
+
+	// set by Join, without it the dispatcher is alone
+	self  int
+	peers []pb.OrdersClient
+	rc    rueidis.Client
 
 	mu     sync.Mutex
 	orders map[uint64]*order
@@ -113,7 +126,12 @@ func (d *Dispatcher) CreateOrder(ctx context.Context, req *pb.CreateOrderRequest
 			break
 		}
 		tried = append(tried, drv)
-		d.publish(&pb.Offer{OrderId: id, DriverId: uint64(drv), Pickup: req.GetPickup()})
+		if err := d.publish(ctx, &pb.Offer{OrderId: id, DriverId: uint64(drv), Pickup: req.GetPickup()}); err != nil {
+			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			_, _ = d.st.Release(rctx, id, drv)
+			cancel()
+			return nil, d.abort(id, err)
+		}
 
 		accepted, err := d.wait(ctx, o, id, drv)
 		if err != nil {
@@ -185,7 +203,15 @@ func (d *Dispatcher) wait(ctx context.Context, o *order, id uint64, drv index.Dr
 	}
 }
 
+// AnswerOffer passes the answer on to the matcher that waits for the order
 func (d *Dispatcher) AnswerOffer(ctx context.Context, req *pb.AnswerOfferRequest) (*pb.AnswerOfferResponse, error) {
+	if owner := int(req.GetOrderId() >> ownerShift); owner != d.self {
+		if owner >= len(d.peers) || d.peers[owner] == nil {
+			return nil, errNotOffered
+		}
+		answersForwarded.Inc()
+		return d.peers[owner].AnswerOffer(ctx, req)
+	}
 	d.mu.Lock()
 	o := d.orders[req.GetOrderId()]
 	d.mu.Unlock()
@@ -250,8 +276,80 @@ func (d *Dispatcher) Offers(_ *pb.OffersRequest, stream grpc.ServerStreamingServ
 	}
 }
 
-// publish sends the offer to every Offers stream, a stream that is behind loses it and the offer times out
-func (d *Dispatcher) publish(off *pb.Offer) {
+// Join makes this dispatcher matcher number self in peers, call it before serving
+func (d *Dispatcher) Join(ctx context.Context, self int, peers []pb.OrdersClient, rc rueidis.Client) error {
+	if self < 0 || self >= len(peers) || self >= 1<<(64-ownerShift) {
+		return errors.New("the matcher number must be below the number of peers and 256")
+	}
+	wait, err := d.listen(ctx, rc)
+	if err != nil {
+		return err
+	}
+	d.self, d.peers, d.rc = self, peers, rc
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case err := <-wait:
+				slog.Warn("offers channel lost", "err", err)
+			}
+			// offers made while the channel is down time out, as with a driver who did not answer
+			for {
+				if wait, err = d.listen(ctx, rc); err == nil {
+					break
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(time.Second):
+				}
+			}
+		}
+	}()
+	return nil
+}
+
+// listen subscribes to the offers channel, the returned channel gets an error when the subscription is gone
+func (d *Dispatcher) listen(ctx context.Context, rc rueidis.Client) (<-chan error, error) {
+	dc, release := rc.Dedicate()
+	wait := dc.SetPubSubHooks(rueidis.PubSubHooks{OnMessage: func(m rueidis.PubSubMessage) {
+		var off pb.Offer
+		if err := proto.Unmarshal([]byte(m.Message), &off); err == nil {
+			d.deliver(&off)
+		}
+	}})
+	if err := dc.Do(ctx, dc.B().Subscribe().Channel(offersChannel).Build()).Error(); err != nil {
+		release()
+		return nil, err
+	}
+	lost := make(chan error, 1)
+	go func() {
+		select {
+		case err := <-wait:
+			lost <- err
+		case <-ctx.Done():
+		}
+		release()
+	}()
+	return lost, nil
+}
+
+// publish sends the offer to the Offers streams of every matcher
+func (d *Dispatcher) publish(ctx context.Context, off *pb.Offer) error {
+	if d.rc == nil {
+		d.deliver(off)
+		return nil
+	}
+	b, err := proto.Marshal(off)
+	if err != nil {
+		return err
+	}
+	return d.rc.Do(ctx, d.rc.B().Publish().Channel(offersChannel).Message(rueidis.BinaryString(b)).Build()).Error()
+}
+
+// deliver sends the offer to every Offers stream here, a stream that is behind loses it and the offer times out
+func (d *Dispatcher) deliver(off *pb.Offer) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	for ch := range d.subs {
@@ -290,10 +388,10 @@ func (d *Dispatcher) register() (uint64, *order) {
 	o := &order{answers: make(chan answer), done: make(chan struct{})}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	// a random id stays unique across matchers without asking anyone
-	id := rand.Uint64()
+	// the top byte tells which matcher waits for the order
+	id := uint64(d.self)<<ownerShift | rand.Uint64()>>(64-ownerShift)
 	for d.orders[id] != nil {
-		id = rand.Uint64()
+		id = uint64(d.self)<<ownerShift | rand.Uint64()>>(64-ownerShift)
 	}
 	d.orders[id] = o
 	return id, o
