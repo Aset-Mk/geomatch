@@ -24,13 +24,13 @@ $ ./bin/matcher
 $ MATCHER_ADDR=localhost:50051 MATCHER_CONNS=4 ORDER_INFLIGHT=1000 UPDATE_BATCH=10 ORDER_RATE=100000 ./bin/loadgen
 ```
 
-Весь стек в Docker: Kafka, шлюз, сервис, генератор водителей через шлюз, генератор на 1 000 заказов/с, Prometheus и Grafana с готовым дашбордом.
+Весь стек в Docker: Kafka, шлюз, сервис, генератор водителей через шлюз, генератор на 1 000 заказов/с, Prometheus, Grafana с готовым дашбордом и Jaeger.
 
 ```
 $ make up
 ```
 
-Grafana на http://localhost:3000, Prometheus на http://localhost:9090. Остановить `make down`.
+Grafana на http://localhost:3000, Prometheus на http://localhost:9090, Jaeger на http://localhost:16686. Остановить `make down`.
 
 Водители через Kafka без Docker для всего, кроме Kafka:
 
@@ -77,6 +77,14 @@ $ POSTGRES_TEST_URL=postgres://geomatch:geomatch@localhost:5432/geomatch make te
 $ docker compose --profile replicas up -d matcher-0 matcher-1 matcher-2 gateway
 $ MATCHER_ADDR=localhost:50052 ORDER_RATE=0 DRIVER_WORKERS=4 UPDATE_BATCH=10 DURATION=1h ./bin/loadgen
 $ MATCHER_ADDR=localhost:50061,localhost:50062,localhost:50063 DRIVERS=0 ASSIGN=true MATCHER_CONNS=4 ORDER_INFLIGHT=1000 ORDER_RATE=10000 RIDE_TIME=1s ./bin/loadgen
+```
+
+Трейсы заказов в Jaeger. Генератор решает, какой заказ трейсить, сервис продолжает трейс через Redis, Postgres и outbox, а в Kafka он уходит в заголовке `traceparent`:
+
+```
+$ docker compose --profile redis --profile postgres up -d redis postgres kafka jaeger
+$ ASSIGN=true POSTGRES_URL=postgres://geomatch:geomatch@localhost:5432/geomatch KAFKA_BROKERS=localhost:9094 TRACE_ADDR=localhost:4317 ./bin/matcher
+$ MATCHER_ADDR=localhost:50051 ASSIGN=true MATCHER_CONNS=4 ORDER_INFLIGHT=1000 UPDATE_BATCH=10 ORDER_RATE=3000 RIDE_TIME=1s TRACE_ADDR=localhost:4317 TRACE_SAMPLE=0.01 ./bin/loadgen
 ```
 
 В итог добавляются назначенные заказы, заказы без водителя, ошибки и двойные назначения. Если водитель получил заказ посреди поездки, генератор завершается с ошибкой.
@@ -141,6 +149,13 @@ OUTBOX_POLL=10ms    сколько ждать, если в outbox меньше �
 
 Настройки шлюза: `LISTEN_ADDR=:50052`, `METRICS_ADDR=:2113`, `KAFKA_BROKERS=localhost:9094`, `KAFKA_LINGER=10ms`, сколько раздел ждёт новых записей перед отправкой. `KAFKA_TOPIC`, `KAFKA_PARTITIONS`, `MAX_CONNS` и `SHUTDOWN_TIMEOUT` как у сервиса.
 
+Трейсы пишут сервис и генератор:
+
+```
+TRACE_ADDR=         адрес OTLP gRPC для трейсов, пусто без трейсов
+TRACE_SAMPLE=1      доля новых трейсов, которые сохраняются, вызов с трейсом следует решению вызывающего
+```
+
 `matcher -health` проверяет запущенный сервис через gRPC health, так работает healthcheck в Docker.
 
 ## Что получилось
@@ -182,6 +197,8 @@ Redis с `GEOSEARCH` вместо своей сетки при 10 000 заказ
 
 С Postgres три копии помогают, когда `synchronous_commit=on`. У каждой свои 32 соединения, и при 3 000 заказов/с p99 570.879 ms против 2 044.927 ms у одной копии. Это всё равно хуже, чем у одной копии с 96 соединениями, 70.207 ms. Со `synchronous_commit=off` при 8 000 заказов/с три копии дают p99 320.767 ms против 13.479 ms, события доходят до Kafka в среднем за 68 ms против 20 ms. Outbox в каждом прогоне слала ровно одна копия, и все 720 000 событий дошли. После `kill` этой копии блокировку взяла другая.
 
+Включённый трейсинг стоит, даже когда почти ничего не сохраняется. При 10 000 заказов/с без трейсов p99 0.963 ms, с долей 0 1.189 ms, с долей 1% 1.198 ms, `matcher` занят на 2.55 ядра против 2.34. При 20 000 с долей 1% p99 3.011 ms против 2.081 ms. При 30 000 без трейсов p50 1.232 ms и p99 31.759 ms, с долей 1% уже 25.871 ms и 321.023 ms. Трейс заказа это 12 спанов, с Postgres 18. Если трейсить каждый заказ, при 10 000 заказов/с p99 17.871 ms, при 20 000 103.871 ms, Jaeger занят на 0.66 и 1.48 ядра. С Postgres и `synchronous_commit=off` при 8 000 заказов/с p99 без трейсов 9.567 ms, с долей 1% 14.167 ms, со всеми трейсами 324.351 ms, события доходят до Kafka в среднем за 24.9 ms против 11.4 ms.
+
 Сервис проверен на двух плохих клиентах. Один шлёт 100 тыс. водителей одним сообщением, другой шлёт запросы и не читает ответы. Без защиты первый поднимал чужой p99 до 10 ms, второй за 30 секунд раздувал память сервиса до 2.9 GB. С защитой p99 в обоих случаях около 0.33 ms, память во втором 63 MB.
 
 ## Что не сработало
@@ -212,6 +229,7 @@ Redis с `GEOSEARCH` вместо своей сетки при 10 000 заказ
 - Одновременно ждущих заказов не больше 100 на соединение с сервисом.
 - Kafka одним брокером без реплик.
 - Redis один, без реплик и без сохранения на диск.
+- Jaeger хранит трейсы в памяти, после перезапуска их нет.
 
 ## Устройство
 
