@@ -29,6 +29,7 @@ import (
 	"github.com/Aset-Mk/geomatch/internal/logging"
 	"github.com/Aset-Mk/geomatch/internal/redisindex"
 	"github.com/Aset-Mk/geomatch/internal/sim"
+	"github.com/Aset-Mk/geomatch/internal/tracing"
 )
 
 func main() {
@@ -47,6 +48,13 @@ func main() {
 		os.Exit(1)
 	}
 	slog.Info("loadgen started", "matcher_addr", lcfg.MatcherAddr, "matcher_conns", lcfg.MatcherConns, "index", lcfg.Index, "cell_size", lcfg.CellSize, "redis_radius", lcfg.RedisRadius, "order_workers", lcfg.OrderWorkers, "order_inflight", lcfg.OrderInflight, "driver_workers", lcfg.DriverWorkers, "update_batch", lcfg.UpdateBatch, "update_linger", lcfg.UpdateLinger.String(), "driver_conns", lcfg.DriverConns, "drivers", lcfg.Drivers, "update_period", lcfg.UpdatePeriod.String(), "order_rate", lcfg.OrderRate, "duration", lcfg.Duration.String(), "seed", lcfg.Seed, "assign", lcfg.Assign, "offer_decline", lcfg.OfferDecline, "offer_ignore", lcfg.OfferIgnore, "ride_time", lcfg.RideTime.String())
+
+	stopTracing, err := tracing.Start(context.Background(), "loadgen", cfg.TraceAddr, cfg.TraceSample)
+	if err != nil {
+		slog.Error("tracing", "err", err)
+		os.Exit(1)
+	}
+	defer stopTracing()
 
 	driversRand := rand.New(rand.NewPCG(lcfg.Seed, 1))
 
@@ -69,9 +77,10 @@ func main() {
 	var remote *client.Client
 	var assigner *load.Assigner
 	if lcfg.MatcherAddr != "" {
+		dialOpts := append([]grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}, tracing.DialOptions()...)
 		conns := make([]grpc.ClientConnInterface, lcfg.MatcherConns*len(lcfg.MatcherAddrs))
 		for i := range conns {
-			conn, err := grpc.NewClient(lcfg.MatcherAddrs[i%len(lcfg.MatcherAddrs)], grpc.WithTransportCredentials(insecure.NewCredentials()))
+			conn, err := grpc.NewClient(lcfg.MatcherAddrs[i%len(lcfg.MatcherAddrs)], dialOpts...)
 			if err != nil {
 				slog.Error("matcher client", "err", err)
 				os.Exit(1)
@@ -83,7 +92,7 @@ func main() {
 		idx = remote
 		if lcfg.Assign {
 			// the drivers hear offers from the first matcher, it passes their answers to the others
-			dc, err := grpc.NewClient(lcfg.MatcherAddrs[0], grpc.WithTransportCredentials(insecure.NewCredentials()))
+			dc, err := grpc.NewClient(lcfg.MatcherAddrs[0], dialOpts...)
 			if err != nil {
 				slog.Error("driver client", "err", err)
 				os.Exit(1)

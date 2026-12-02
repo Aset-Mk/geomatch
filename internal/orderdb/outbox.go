@@ -8,6 +8,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/twmb/franz-go/pkg/kgo"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/proto"
 
 	pb "github.com/Aset-Mk/geomatch/internal/pb/matcherv1"
@@ -106,7 +110,7 @@ func (r *Relay) lead(ctx context.Context) error {
 // the batch stays locked until the transaction ends, so another relay skips it instead of sending it twice
 // the ids come from the outbox first, with a join the planner read the whole history, which only grows
 const takeSQL = `
-SELECT id, order_id, status, coalesce(driver_id, 0), at
+SELECT id, order_id, status, coalesce(driver_id, 0), at, coalesce(trace, '')
 FROM order_events
 WHERE id = ANY (ARRAY (SELECT event_id FROM outbox ORDER BY event_id LIMIT $1 FOR UPDATE SKIP LOCKED))
 ORDER BY id`
@@ -131,6 +135,7 @@ func (r *Relay) Send(ctx context.Context) (int, error) {
 
 	recs := make([]*kgo.Record, len(events))
 	ids := make([]int64, len(events))
+	var spans []trace.Span
 	for i, e := range events {
 		v, err := proto.Marshal(&pb.OrderEvent{EventId: e.ID, OrderId: e.Order, Status: e.Status, DriverId: e.Driver, AtUnixMicro: e.At.UnixMicro()})
 		if err != nil {
@@ -139,8 +144,18 @@ func (r *Relay) Send(ctx context.Context) (int, error) {
 		// one order goes to one partition, so its events stay in order
 		recs[i] = &kgo.Record{Topic: r.topic, Key: binary.BigEndian.AppendUint64(nil, e.Order), Value: v}
 		ids[i] = int64(e.ID)
+		if e.Trace != "" {
+			spans = append(spans, carry(recs[i], e))
+		}
 	}
-	if err := r.kafka.ProduceSync(ctx, recs...).FirstErr(); err != nil {
+	err = r.kafka.ProduceSync(ctx, recs...).FirstErr()
+	for _, s := range spans {
+		if err != nil {
+			s.SetStatus(codes.Error, err.Error())
+		}
+		s.End()
+	}
+	if err != nil {
 		return 0, err
 	}
 
@@ -157,4 +172,17 @@ func (r *Relay) Send(ctx context.Context) (int, error) {
 	}
 	outboxSent.Add(float64(len(events)))
 	return len(events), nil
+}
+
+// carry continues the trace of the event in a span that lasts from the change in Postgres until Kafka has the record, its context goes in the headers
+func carry(rec *kgo.Record, e Event) trace.Span {
+	parent := propagation.TraceContext{}.Extract(context.Background(), propagation.MapCarrier{"traceparent": e.Trace})
+	ctx, span := tracer.Start(parent, "outbox send", trace.WithSpanKind(trace.SpanKindProducer), trace.WithTimestamp(e.At),
+		trace.WithAttributes(attribute.String("messaging.destination.name", rec.Topic), attribute.String("order.status", e.Status.String())))
+	c := propagation.MapCarrier{}
+	propagation.TraceContext{}.Inject(ctx, c)
+	for k, v := range c {
+		rec.Headers = append(rec.Headers, kgo.RecordHeader{Key: k, Value: []byte(v)})
+	}
+	return span
 }

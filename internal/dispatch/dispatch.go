@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/redis/rueidis"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -111,7 +113,7 @@ func (d *Dispatcher) CreateOrder(ctx context.Context, req *pb.CreateOrderRequest
 
 	tried := make([]index.DriverID, 0, d.cfg.MaxOffers)
 	for range d.cfg.MaxOffers {
-		cands, err := d.candidates(p, tried)
+		cands, err := d.candidates(ctx, p, tried)
 		if err != nil {
 			return nil, d.abort(id, err)
 		}
@@ -151,7 +153,12 @@ func (d *Dispatcher) CreateOrder(ctx context.Context, req *pb.CreateOrderRequest
 }
 
 // wait handles answers of the driver until the offer is accepted, declined or times out
-func (d *Dispatcher) wait(ctx context.Context, o *order, id uint64, drv index.DriverID) (bool, error) {
+func (d *Dispatcher) wait(ctx context.Context, o *order, id uint64, drv index.DriverID) (accepted bool, err error) {
+	ctx, span := tracer.Start(ctx, "wait answer", trace.WithAttributes(attribute.Int64("driver", int64(drv))))
+	defer func() {
+		span.SetAttributes(attribute.Bool("accepted", accepted))
+		end(span, err)
+	}()
 	timer := time.NewTimer(d.cfg.OfferTimeout)
 	defer timer.Stop()
 	for {
@@ -336,7 +343,9 @@ func (d *Dispatcher) listen(ctx context.Context, rc rueidis.Client) (<-chan erro
 }
 
 // publish sends the offer to the Offers streams of every matcher
-func (d *Dispatcher) publish(ctx context.Context, off *pb.Offer) error {
+func (d *Dispatcher) publish(ctx context.Context, off *pb.Offer) (err error) {
+	ctx, span := tracer.Start(ctx, "publish offer")
+	defer func() { end(span, err) }()
 	if d.rc == nil {
 		d.deliver(off)
 		return nil
@@ -362,7 +371,9 @@ func (d *Dispatcher) deliver(off *pb.Offer) {
 }
 
 // candidates are the nearest drivers this order was not offered to yet
-func (d *Dispatcher) candidates(p geo.Point, tried []index.DriverID) ([]index.DriverID, error) {
+func (d *Dispatcher) candidates(ctx context.Context, p geo.Point, tried []index.DriverID) ([]index.DriverID, error) {
+	_, span := tracer.Start(ctx, "nearest")
+	defer span.End()
 	k := d.cfg.Candidates + len(tried)
 	var found []index.Neighbor
 	if r, ok := d.idx.(interface {

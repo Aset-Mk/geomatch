@@ -123,6 +123,7 @@ func TestOrderLifecycle(t *testing.T) {
 type producer struct {
 	mu   sync.Mutex
 	sent []*pb.OrderEvent
+	recs []*kgo.Record
 	fail func()
 	wait time.Duration
 }
@@ -137,6 +138,7 @@ func (p *producer) ProduceSync(_ context.Context, rs ...*kgo.Record) kgo.Produce
 			return kgo.ProduceResults{{Record: r, Err: err}}
 		}
 		p.sent = append(p.sent, &e)
+		p.recs = append(p.recs, r)
 	}
 	if p.fail != nil {
 		p.fail()

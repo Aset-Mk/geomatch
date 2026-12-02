@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/redis/rueidis"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/Aset-Mk/geomatch/internal/index"
 )
@@ -58,7 +60,9 @@ func (s *Store) Offer(ctx context.Context, order uint64, cands []index.DriverID,
 	for i, id := range cands {
 		keys[i] = driverKey(id)
 	}
+	ctx, span := tracer.Start(ctx, "redis offer", trace.WithAttributes(attribute.Int("candidates", len(cands))))
 	i, err := offerScript.Exec(ctx, s.c, keys, []string{val, ms}).AsInt64()
+	end(span, err)
 	if err != nil || i == 0 {
 		return 0, false, err
 	}
@@ -67,20 +71,22 @@ func (s *Store) Offer(ctx context.Context, order uint64, cands []index.DriverID,
 
 // Accept turns the open offer into a ride, false when the offer is gone
 func (s *Store) Accept(ctx context.Context, order uint64, driver index.DriverID) (bool, error) {
-	return s.move(ctx, driver, offerValue(order), rideValue(order))
+	return s.move(ctx, "redis accept", driver, offerValue(order), rideValue(order))
 }
 
 // Release frees a driver who declined or did not answer, false when the offer is gone
 func (s *Store) Release(ctx context.Context, order uint64, driver index.DriverID) (bool, error) {
-	return s.move(ctx, driver, offerValue(order), "")
+	return s.move(ctx, "redis release", driver, offerValue(order), "")
 }
 
 // Complete frees a driver after the ride, false when the driver is not on this order
 func (s *Store) Complete(ctx context.Context, order uint64, driver index.DriverID) (bool, error) {
-	return s.move(ctx, driver, rideValue(order), "")
+	return s.move(ctx, "redis complete", driver, rideValue(order), "")
 }
 
-func (s *Store) move(ctx context.Context, driver index.DriverID, from, to string) (bool, error) {
+func (s *Store) move(ctx context.Context, name string, driver index.DriverID, from, to string) (bool, error) {
+	ctx, span := tracer.Start(ctx, name)
 	n, err := moveScript.Exec(ctx, s.c, []string{driverKey(driver)}, []string{from, to}).AsInt64()
+	end(span, err)
 	return n == 1, err
 }

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -10,12 +11,14 @@ import (
 
 // Config holds settings read from environment variables
 type Config struct {
-	LogLevel slog.Level
+	LogLevel    slog.Level
+	TraceAddr   string  // OTLP collector for spans, empty sends none
+	TraceSample float64 // share of new traces kept
 }
 
 // Load reads and validates environment variables
 func Load() (Config, error) {
-	cfg := Config{LogLevel: slog.LevelInfo}
+	cfg := Config{LogLevel: slog.LevelInfo, TraceSample: 1}
 
 	if v, ok := os.LookupEnv("LOG_LEVEL"); ok {
 		if err := cfg.LogLevel.UnmarshalText([]byte(v)); err != nil {
@@ -23,6 +26,15 @@ func Load() (Config, error) {
 		}
 	}
 
+	var errs []error
+	cfg.TraceAddr = Env("TRACE_ADDR", "", String, &errs)
+	cfg.TraceSample = Env("TRACE_SAMPLE", cfg.TraceSample, Float, &errs)
+	if cfg.TraceSample < 0 || cfg.TraceSample > 1 {
+		errs = append(errs, errors.New("TRACE_SAMPLE must be from 0 to 1"))
+	}
+	if len(errs) > 0 {
+		return Config{}, errors.Join(errs...)
+	}
 	return cfg, nil
 }
 

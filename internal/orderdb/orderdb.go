@@ -96,14 +96,15 @@ WITH o AS (
   INSERT INTO orders (id, pickup_lat, pickup_lon, status, created_at, updated_at)
   VALUES ($1, $2, $3, 'created', now(), now())
 ), e AS (
-  INSERT INTO order_events (order_id, status, at) VALUES ($1, 'created', now()) RETURNING id
+  INSERT INTO order_events (order_id, status, at, trace) VALUES ($1, 'created', now(), $4) RETURNING id
 )
 INSERT INTO outbox SELECT id FROM e`
 
 // Create stores a new order
 func (db *DB) Create(ctx context.Context, id uint64, p geo.Point) error {
-	defer observe("create", time.Now())
-	_, err := db.pool.Exec(ctx, createSQL, int64(id), p.Lat, p.Lon)
+	ctx, end := track(ctx, "create")
+	_, err := db.pool.Exec(ctx, createSQL, int64(id), p.Lat, p.Lon, traceOf(ctx))
+	end(err)
 	return err
 }
 
@@ -112,17 +113,18 @@ WITH o AS (
   UPDATE orders SET status = 'assigned', driver_id = $2, updated_at = now()
   WHERE id = $1 AND status = 'created' RETURNING id
 ), e AS (
-  INSERT INTO order_events (order_id, status, driver_id, at) SELECT id, 'assigned', $2, now() FROM o RETURNING id
+  INSERT INTO order_events (order_id, status, driver_id, at, trace) SELECT id, 'assigned', $2, now(), $3 FROM o RETURNING id
 )
 INSERT INTO outbox SELECT id FROM e`
 
 // Assign records the driver who accepted the order
 func (db *DB) Assign(ctx context.Context, id uint64, driver index.DriverID) error {
-	defer observe("assign", time.Now())
-	tag, err := db.pool.Exec(ctx, assignSQL, int64(id), int64(driver))
+	ctx, end := track(ctx, "assign")
+	tag, err := db.pool.Exec(ctx, assignSQL, int64(id), int64(driver), traceOf(ctx))
 	if err == nil && tag.RowsAffected() == 0 {
 		err = ErrNotCreated
 	}
+	end(err)
 	return err
 }
 
@@ -131,17 +133,18 @@ WITH o AS (
   UPDATE orders SET status = $2, updated_at = now()
   WHERE id = $1 AND status = 'created' RETURNING id
 ), e AS (
-  INSERT INTO order_events (order_id, status, at) SELECT id, $2, now() FROM o RETURNING id
+  INSERT INTO order_events (order_id, status, at, trace) SELECT id, $2, now(), $3 FROM o RETURNING id
 )
 INSERT INTO outbox SELECT id FROM e`
 
 // Finish ends an order that got no driver with no_driver, canceled or failed
 func (db *DB) Finish(ctx context.Context, id uint64, s pb.OrderStatus) error {
-	defer observe("finish", time.Now())
-	tag, err := db.pool.Exec(ctx, finishSQL, int64(id), statusName[s])
+	ctx, end := track(ctx, "finish")
+	tag, err := db.pool.Exec(ctx, finishSQL, int64(id), statusName[s], traceOf(ctx))
 	if err == nil && tag.RowsAffected() == 0 {
 		err = ErrNotCreated
 	}
+	end(err)
 	return err
 }
 
@@ -150,7 +153,7 @@ WITH o AS (
   UPDATE orders SET status = 'completed', updated_at = now()
   WHERE id = $1 AND driver_id = $2 AND status = 'assigned' RETURNING id
 ), e AS (
-  INSERT INTO order_events (order_id, status, driver_id, at) SELECT id, 'completed', $2, now() FROM o RETURNING id
+  INSERT INTO order_events (order_id, status, driver_id, at, trace) SELECT id, 'completed', $2, now(), $3 FROM o RETURNING id
 ), x AS (
   INSERT INTO outbox SELECT id FROM e
 )
@@ -159,9 +162,10 @@ SELECT EXISTS (SELECT 1 FROM o)
 
 // Complete ends the ride, true also when this driver already completed it, so a retry succeeds
 func (db *DB) Complete(ctx context.Context, id uint64, driver index.DriverID) (bool, error) {
-	defer observe("complete", time.Now())
+	ctx, end := track(ctx, "complete")
 	var ok bool
-	err := db.pool.QueryRow(ctx, completeSQL, int64(id), int64(driver)).Scan(&ok)
+	err := db.pool.QueryRow(ctx, completeSQL, int64(id), int64(driver), traceOf(ctx)).Scan(&ok)
+	end(err)
 	return ok, err
 }
 
@@ -172,11 +176,12 @@ type Event struct {
 	Status pb.OrderStatus
 	Driver uint64
 	At     time.Time
+	Trace  string // traceparent of the request that made the event, empty when it was not traced
 }
 
 // History returns the events of the order, oldest first
 func (db *DB) History(ctx context.Context, id uint64) ([]Event, error) {
-	rows, err := db.pool.Query(ctx, `SELECT id, order_id, status, coalesce(driver_id, 0), at FROM order_events WHERE order_id = $1 ORDER BY id`, int64(id))
+	rows, err := db.pool.Query(ctx, `SELECT id, order_id, status, coalesce(driver_id, 0), at, coalesce(trace, '') FROM order_events WHERE order_id = $1 ORDER BY id`, int64(id))
 	if err != nil {
 		return nil, err
 	}
@@ -189,7 +194,7 @@ func scanEvent(row pgx.CollectableRow) (Event, error) {
 		id, ord, drv int64
 		status       string
 	)
-	if err := row.Scan(&id, &ord, &status, &drv, &e.At); err != nil {
+	if err := row.Scan(&id, &ord, &status, &drv, &e.At, &e.Trace); err != nil {
 		return Event{}, err
 	}
 	e.ID, e.Order, e.Driver, e.Status = uint64(id), uint64(ord), uint64(drv), statusOf[status]

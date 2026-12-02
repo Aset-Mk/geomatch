@@ -29,6 +29,7 @@ import (
 	"github.com/Aset-Mk/geomatch/internal/serve"
 	"github.com/Aset-Mk/geomatch/internal/server"
 	"github.com/Aset-Mk/geomatch/internal/sim"
+	"github.com/Aset-Mk/geomatch/internal/tracing"
 )
 
 func main() {
@@ -66,6 +67,17 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	service := "matcher"
+	if len(mcfg.Peers) > 0 {
+		service = fmt.Sprintf("matcher-%d", mcfg.Replica)
+	}
+	stopTracing, err := tracing.Start(ctx, service, cfg.TraceAddr, cfg.TraceSample)
+	if err != nil {
+		slog.Error("tracing", "err", err)
+		os.Exit(1)
+	}
+	defer stopTracing()
 
 	slog.Info("matcher started", "addr", lis.Addr().String(), "metrics_addr", mcfg.MetricsAddr, "index", mcfg.Index, "cell_size", mcfg.CellSize, "driver_ttl", mcfg.DriverTTL.String(), "assign", mcfg.Assign, "candidates", mcfg.Candidates, "max_offers", mcfg.MaxOffers, "offer_timeout", mcfg.OfferTimeout.String(), "postgres", mcfg.PostgresURL != "", "replica", mcfg.Replica, "peers", mcfg.Peers, "max_conns", mcfg.MaxConns, "kafka_brokers", mcfg.KafkaBrokers, "kafka_topic", mcfg.KafkaTopic)
 	if err := run(ctx, lis, mcfg); err != nil {
@@ -186,7 +198,7 @@ func dialPeers(cfg matcherConfig) ([]pb.OrdersClient, func(), error) {
 		if i == cfg.Replica {
 			continue
 		}
-		c, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		c, err := grpc.NewClient(addr, append([]grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}, tracing.DialOptions()...)...)
 		if err != nil {
 			closeAll()
 			return nil, nil, fmt.Errorf("peer %s: %w", addr, err)

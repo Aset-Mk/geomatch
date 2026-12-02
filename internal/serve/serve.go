@@ -16,6 +16,8 @@ import (
 	"google.golang.org/grpc/health"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/keepalive"
+
+	"github.com/Aset-Mk/geomatch/internal/tracing"
 )
 
 // maxStreams caps requests running at once on one connection, so a client that never reads its answers cannot eat the memory
@@ -46,14 +48,15 @@ type Service struct {
 func New(cfg Config) *Service {
 	limit := NewLimit(cfg.MaxConns)
 	// a pool of handlers saves growing the stack of a new goroutine on every request
-	srv := grpc.NewServer(
+	opts := []grpc.ServerOption{
 		grpc.MaxConcurrentStreams(maxStreams),
 		grpc.NumStreamWorkers(uint32(runtime.NumCPU())),
 		grpc.ConnectionTimeout(handshakeTimeout),
 		grpc.KeepaliveParams(keepalive.ServerParameters{Time: pingAfter, Timeout: pingTimeout}),
 		grpc.UnaryInterceptor(Measure),
 		grpc.StatsHandler(limit),
-	)
+	}
+	srv := grpc.NewServer(append(opts, tracing.ServerOptions()...)...)
 	hs := health.NewServer()
 	healthpb.RegisterHealthServer(srv, hs)
 	return &Service{GRPC: srv, Health: hs, cfg: cfg, limit: limit}

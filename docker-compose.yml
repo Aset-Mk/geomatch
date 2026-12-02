@@ -72,6 +72,7 @@ services:
     command: ["/matcher"]
     environment:
       KAFKA_BROKERS: kafka:9092
+      TRACE_ADDR: jaeger:4317
     ports:
       - "50051:50051"
       - "2112:2112"
@@ -94,6 +95,7 @@ services:
       ASSIGN: "true"
       REDIS_ADDR: redis:6379
       POSTGRES_URL: postgres://geomatch:geomatch@postgres:5432/geomatch
+      TRACE_ADDR: jaeger:4317
       PEERS: matcher-0:50051,matcher-1:50051,matcher-2:50051
       REPLICA: "0"
     ports:
@@ -154,10 +156,19 @@ services:
       ORDER_RATE: "1000"
       DURATION: 24h
       METRICS_ADDR: ":2112"
+      TRACE_ADDR: jaeger:4317
+      TRACE_SAMPLE: "0.01"
       OUT: /tmp/results.json
     depends_on:
       matcher:
         condition: service_healthy
+
+  # traces are kept in memory, the UI is on localhost:16686
+  jaeger:
+    image: jaegertracing/jaeger:2.14.0
+    ports:
+      - "16686:16686"
+      - "4317:4317"
 
   prometheus:
     image: prom/prometheus:v3.5.0
