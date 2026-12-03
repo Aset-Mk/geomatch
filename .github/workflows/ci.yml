@@ -30,6 +30,15 @@ jobs:
           go-version-file: go.mod
       - run: make test
 
+  integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: make test-integration
+
   lint:
     runs-on: ubuntu-latest
     steps:
@@ -40,3 +49,4 @@ jobs:
       - uses: golangci/golangci-lint-action@v9
         with:
           version: latest
+          args: --build-tags integration

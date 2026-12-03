@@ -1,4 +1,4 @@
-.PHONY: build run test bench lint loadgen plot proto up down
+.PHONY: build run test test-integration bench lint loadgen plot proto up down
 
 build:
 	go build -o bin/matcher ./cmd/matcher
@@ -11,6 +11,9 @@ run:
 
 test:
 	go test -race ./...
+
+test-integration:
+	go test -tags integration -count=1 ./test/e2e/
 
 bench:
 	go test -bench=. -benchmem -run=^$$ ./...
