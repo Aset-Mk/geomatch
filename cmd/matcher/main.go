@@ -154,7 +154,7 @@ func run(ctx context.Context, lis net.Listener, cfg matcherConfig) error {
 			case <-ctx.Done():
 				return
 			case <-tick.C:
-				if n := m.DropSilent(time.Now().Add(-cfg.DriverTTL)); n > 0 {
+				if n := m.DropSilent(cfg.DriverTTL); n > 0 {
 					slog.Info("silent drivers removed", "count", n)
 				}
 			}

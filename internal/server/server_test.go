@@ -156,18 +156,24 @@ func TestDropSilent(t *testing.T) {
 	if err := remote.Flush(); err != nil {
 		t.Fatalf("Flush: %v", err)
 	}
-	cutoff := time.Now()
+	time.Sleep(50 * time.Millisecond)
 	remote.Upsert(2, p)
 	if err := remote.Flush(); err != nil {
 		t.Fatalf("Flush: %v", err)
 	}
 
-	if got := srv.DropSilent(cutoff); got != 1 {
+	if got := srv.DropSilent(25 * time.Millisecond); got != 1 {
 		t.Errorf("DropSilent removed %d drivers, want 1", got)
 	}
 	found := idx.Nearest(p, 5)
 	if len(found) != 1 || found[0].ID != 2 {
 		t.Errorf("index holds %v, want only driver 2", found)
+	}
+
+	// no position comes at all, as when Kafka is down, so driver 2 is not silent yet
+	time.Sleep(50 * time.Millisecond)
+	if got := srv.DropSilent(25 * time.Millisecond); got != 0 {
+		t.Errorf("with no positions coming DropSilent removed %d drivers, want 0", got)
 	}
 }
 

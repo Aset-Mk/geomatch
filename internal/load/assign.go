@@ -54,14 +54,10 @@ func NewAssigner(orderConns []grpc.ClientConnInterface, driverConn grpc.ClientCo
 	return &Assigner{orders: orders, drivers: pb.NewOrdersClient(driverConn), decline: decline, ignore: ignore, ride: rideTime, r: r, onRide: make(map[uint64]ride)}
 }
 
-// Answer reads offers until ctx is done and answers each one in its own goroutine
+// Answer reads offers until ctx is done and answers each one in its own goroutine, a broken stream is opened again
 func (a *Assigner) Answer(ctx context.Context) error {
-	stream, err := a.drivers.Offers(ctx, &pb.OffersRequest{})
+	stream, err := a.subscribe(ctx)
 	if err != nil {
-		return err
-	}
-	// the matcher sends headers once the stream is subscribed, offers made before that are lost
-	if _, err := stream.Header(); err != nil {
 		return err
 	}
 	go func() {
@@ -70,7 +66,10 @@ func (a *Assigner) Answer(ctx context.Context) error {
 		for {
 			off, err := stream.Recv()
 			if err != nil {
-				return
+				if stream = a.resubscribe(ctx); stream == nil {
+					return
+				}
+				continue
 			}
 			a.mu.Lock()
 			x := a.r.Float64()
@@ -86,6 +85,32 @@ func (a *Assigner) Answer(ctx context.Context) error {
 		}
 	}()
 	return nil
+}
+
+func (a *Assigner) subscribe(ctx context.Context) (grpc.ServerStreamingClient[pb.Offer], error) {
+	stream, err := a.drivers.Offers(ctx, &pb.OffersRequest{})
+	if err != nil {
+		return nil, err
+	}
+	// the matcher sends headers once the stream is subscribed, offers made before that are lost
+	if _, err := stream.Header(); err != nil {
+		return nil, err
+	}
+	return stream, nil
+}
+
+// resubscribe tries until the matcher is back, nil once ctx is done
+func (a *Assigner) resubscribe(ctx context.Context) grpc.ServerStreamingClient[pb.Offer] {
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(100 * time.Millisecond):
+		}
+		if stream, err := a.subscribe(ctx); err == nil {
+			return stream
+		}
+	}
 }
 
 // Order places one order and, if a driver took it, ends the ride after the ride time
@@ -126,6 +151,11 @@ func (a *Assigner) complete(drv, order uint64) {
 	}
 }
 
+// Stats counts orders so far
+func (a *Assigner) Stats() AssignStats {
+	return AssignStats{Assigned: a.assigned.Load(), NoDriver: a.noDriver.Load(), Failed: a.failed.Load(), Double: a.double.Load()}
+}
+
 // Close ends every ride still going and returns the counts and the first error
 func (a *Assigner) Close() (AssignStats, error) {
 	a.mu.Lock()
@@ -139,7 +169,7 @@ func (a *Assigner) Close() (AssignStats, error) {
 		a.complete(d, o)
 	}
 
-	st := AssignStats{Assigned: a.assigned.Load(), NoDriver: a.noDriver.Load(), Failed: a.failed.Load(), Double: a.double.Load()}
+	st := a.Stats()
 	var err error
 	if p := a.err.Load(); p != nil {
 		err = *p

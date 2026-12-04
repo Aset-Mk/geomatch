@@ -34,9 +34,10 @@ type Server struct {
 	pb.UnimplementedMatcherServer
 	idx index.Index
 
-	mu    sync.Mutex
-	seen  map[index.DriverID]time.Time // time of the position of every driver in the index
-	fresh []index.Update               // scratch for apply, under mu
+	mu     sync.Mutex
+	seen   map[index.DriverID]time.Time // time of the position of every driver in the index
+	newest time.Time                    // the latest of those times
+	fresh  []index.Update               // scratch for apply, under mu
 }
 
 // stamped is a position with the time it was sent
@@ -112,6 +113,9 @@ func (s *Server) apply(us []stamped) {
 				continue
 			}
 			s.seen[u.ID] = u.at
+			if u.at.After(s.newest) {
+				s.newest = u.at
+			}
 			s.fresh = append(s.fresh, u.Update)
 		}
 		s.idx.UpsertBatch(s.fresh)
@@ -132,11 +136,13 @@ func (s *Server) remove(id index.DriverID) {
 	s.mu.Unlock()
 }
 
-// DropSilent removes drivers that sent nothing since cutoff and returns how many
-func (s *Server) DropSilent(cutoff time.Time) int {
+// DropSilent removes drivers whose position is older than ttl and returns how many,
+// age counts from the newest position that came, so when Kafka stops nobody is dropped
+func (s *Server) DropSilent(ttl time.Duration) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	cutoff := s.newest.Add(-ttl)
 	n := 0
 	for id, t := range s.seen {
 		if t.Before(cutoff) {

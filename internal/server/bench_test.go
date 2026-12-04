@@ -16,6 +16,7 @@ func fill(s *Server, now time.Time) {
 		s.idx.Upsert(id, sim.CityBounds.RandomPoint(r))
 		s.seen[id] = now
 	}
+	s.newest = now
 }
 
 func BenchmarkDropSilent(b *testing.B) {
@@ -26,7 +27,7 @@ func BenchmarkDropSilent(b *testing.B) {
 		s := New(index.NewGrid(200, lat))
 		fill(s, now)
 		for b.Loop() {
-			s.DropSilent(now.Add(-time.Second))
+			s.DropSilent(time.Second)
 		}
 	})
 	b.Run("silent=100000", func(b *testing.B) {
@@ -34,8 +35,9 @@ func BenchmarkDropSilent(b *testing.B) {
 		for b.Loop() {
 			b.StopTimer()
 			fill(s, now)
+			s.newest = now.Add(time.Minute)
 			b.StartTimer()
-			s.DropSilent(now.Add(time.Second))
+			s.DropSilent(time.Second)
 		}
 	})
 }

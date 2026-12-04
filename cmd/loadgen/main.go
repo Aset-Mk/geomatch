@@ -156,7 +156,11 @@ func main() {
 			}
 			return n
 		}
-		if err := serveMetrics(lcfg.MetricsAddr, failed); err != nil {
+		var orders func() load.AssignStats
+		if assigner != nil {
+			orders = assigner.Stats
+		}
+		if err := serveMetrics(lcfg.MetricsAddr, failed, orders); err != nil {
 			slog.Error("metrics", "err", err)
 			os.Exit(1)
 		}
@@ -287,8 +291,8 @@ var orderSeconds = promauto.NewHistogram(prometheus.HistogramOpts{
 	Buckets: []float64{25e-6, 50e-6, 100e-6, 250e-6, 500e-6, 1e-3, 2.5e-3, 5e-3, 10e-3, 25e-3, 50e-3, 100e-3, 250e-3, 1},
 })
 
-// serveMetrics exposes the latency of orders and the number of failed calls to the matcher
-func serveMetrics(addr string, failed func() uint64) error {
+// serveMetrics exposes the latency of orders, the number of failed calls to the matcher and, with orders, the orders by result
+func serveMetrics(addr string, failed func() uint64, orders func() load.AssignStats) error {
 	lis, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
@@ -297,6 +301,20 @@ func serveMetrics(addr string, failed func() uint64) error {
 		Name: "geomatch_loadgen_errors_total",
 		Help: "Calls to the matcher that failed",
 	}, func() float64 { return float64(failed()) })
+	if orders != nil {
+		for result, n := range map[string]func(load.AssignStats) uint64{
+			"assigned":  func(s load.AssignStats) uint64 { return s.Assigned },
+			"no_driver": func(s load.AssignStats) uint64 { return s.NoDriver },
+			"failed":    func(s load.AssignStats) uint64 { return s.Failed },
+			"double":    func(s load.AssignStats) uint64 { return s.Double },
+		} {
+			promauto.NewCounterFunc(prometheus.CounterOpts{
+				Name:        "geomatch_loadgen_orders_total",
+				Help:        "Orders by result, failed also counts rides that could not be completed",
+				ConstLabels: prometheus.Labels{"result": result},
+			}, func() float64 { return float64(n(orders())) })
+		}
+	}
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", promhttp.Handler())
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
